@@ -5,24 +5,26 @@ import unittest
 from collections.abc import Callable
 from unittest.mock import AsyncMock, Mock, call, patch
 
-from solala.delegates.power_controller.modbus_power_controller.modbus import ModbusRegister
+from solala.delegates.power_controller.modbus_power_controller.modbus import WritableModbusRegister
 from solala.delegates.power_controller.modbus_power_controller.modbus_power_controller import ModbusPowerController
 from solala.delegates.power_controller.modbus_power_controller.modbus_register_access import (
     RegisterContext, scaled_uint16, uint16,
 )
 
-from solala.register import AsyncCallRegister, Register, RegisterValue
-from solala.register_bank import RegisterBank
+from solala.registers.register import CallRegister, Register
+from solala.registers.register_bank import RegisterBank
+from solala.registers.register_constraint import NON_NEGATIVE_INTEGER, PERCENTAGE
+from solala.registers.types import RegisterValue
 from solala.logger import LOGGER
 
 
-class _WritableRegister(ModbusRegister):
+class _WritableRegister(WritableModbusRegister):
     def __init__(
             self,
             read: Callable[[], RegisterValue],
             write: Callable[[RegisterValue], None],
     ) -> None:
-        access = uint16(addr=10, writable=True)
+        access = uint16(addr=10, writable=(NON_NEGATIVE_INTEGER,))
         access.get = Mock(side_effect=lambda context: read())
         access.set = Mock(side_effect=lambda context, value: write(value))
         super().__init__(access, Mock(spec=RegisterContext))
@@ -141,7 +143,7 @@ class ModbusPowerControllerTestCase(unittest.IsolatedAsyncioTestCase):
         async def read() -> float:
             raise failure
 
-        controller = self.make_controller({'r': AsyncCallRegister(read, float)})
+        controller = self.make_controller({'r': CallRegister(read, float)})
         self.assertTrue(math.isnan(await controller._get_for_status('r')))
 
     async def test_status_sum_preserves_other_reads_and_returns_nan(self) -> None:
@@ -156,8 +158,8 @@ class ModbusPowerControllerTestCase(unittest.IsolatedAsyncioTestCase):
             return 10.0
 
         controller = self.make_controller({
-            'bad': AsyncCallRegister(failed, float),
-            'good': AsyncCallRegister(good, float),
+            'bad': CallRegister(failed, float),
+            'good': CallRegister(good, float),
         })
         self.assertTrue(math.isnan(await controller._get_sum_for_status(['bad', 'good'])))
         self.assertEqual(calls, ['bad', 'good'])
@@ -168,7 +170,7 @@ class ModbusPowerControllerTestCase(unittest.IsolatedAsyncioTestCase):
         async def read() -> float:
             raise failure
 
-        controller = self.make_controller({'r': AsyncCallRegister(read, float)})
+        controller = self.make_controller({'r': CallRegister(read, float)})
         with self.assertRaises(OSError) as caught:
             await controller._get('r')
         self.assertIs(caught.exception, failure)
@@ -183,8 +185,8 @@ class ModbusPowerControllerTestCase(unittest.IsolatedAsyncioTestCase):
             return enabled
 
         controller = self.make_controller({
-            'limit': AsyncCallRegister(read_limit, float),
-            'enabled': AsyncCallRegister(read_enabled, float),
+            'limit': CallRegister(read_limit, float),
+            'enabled': CallRegister(read_enabled, float),
         })
         controller._WMaxLimPct = ['limit']
         controller._WMaxLim_Ena = ['enabled']
@@ -352,7 +354,7 @@ class ModbusPowerControllerTestCase(unittest.IsolatedAsyncioTestCase):
         client.read_holding_registers.side_effect = read
         client.write_registers.side_effect = write
         context = RegisterContext(client=client, device_id=1, modbus_model=123, address_offset=0)
-        register = ModbusRegister(scaled_uint16(10, 11, writable=True), context)
+        register = WritableModbusRegister(scaled_uint16(10, 11, writable=(PERCENTAGE,)), context)
         controller = self.make_controller({'pct': register})
         controller._WMaxLimPct = ['pct']
         controller._WMaxLimPct_RvrtTms = ['revert']

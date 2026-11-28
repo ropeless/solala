@@ -6,14 +6,31 @@ from typing import Any, Mapping
 import aiohttp
 
 from solala.delegates.power_consumer.consumer_status import ConsumerStatus
-from solala.delegates.power_consumer.power_consumer import PowerConsumer, SwitchRegister
+from solala.delegates.power_consumer.power_consumer import PowerConsumer
 from solala.logger import LOGGER
-from solala.register import AsyncCallRegister, Register, RegisterValue, check_type
-from solala.register_bank import RegisterBank
+from solala.registers.register import CallRegister, Register
+from solala.registers.register_bank import RegisterBank
+from solala.registers.types import RegisterType, RegisterValue, resolve_register_type
 from solala.utils.json_extras import JSONDict
 from solala.utils.math_extra import safe_divide
 from solala.utils.micro_cache import AsyncMicroCache
 from solala.utils.type_extras import check_num, check_non_negative
+
+# Matter 1.4 application clusters, keyed by cluster/attribute[/field].
+_REGISTER_TYPES: dict[str, RegisterType] = {
+    '6/0': bool,  # OnOff
+    '144/4': int,  # Voltage
+    '144/5': int,  # ActiveCurrent
+    '144/8': int,  # ActivePower
+    '144/11': int,  # RMSVoltage
+    '144/12': int,  # RMSCurrent
+    '144/13': int,  # RMSPower
+    '144/14': int,  # Frequency
+    '145/1/0': int,  # CumulativeEnergyImported.Energy
+    '145/2/0': int,  # CumulativeEnergyExported.Energy
+    '145/3/0': int,  # PeriodicEnergyImported.Energy
+    '145/4/0': int,  # PeriodicEnergyExported.Energy
+}
 
 # Exclude potentially sensitive Matter clusters from diagnostic registers.
 # Comment out individual entries to expose their attributes when appropriate.
@@ -327,13 +344,14 @@ class MatterPowerConsumer(PowerConsumer):
                         if key in registers:
                             continue
                         try:
-                            register_type = check_type(type(value))
+                            attribute_path = key.partition('/')[2]
+                            register_type = resolve_register_type(attribute_path, value, _REGISTER_TYPES)
                         except TypeError:
                             continue
                         if key == f'{self._endpoint_id}/6/0' and register_type is bool:
-                            registers[key] = SwitchRegister(self)
+                            registers[key] = self._switch_register()
                         else:
-                            registers[key] = AsyncCallRegister(
+                            registers[key] = CallRegister(
                                 partial(self._raw_register_value, key), register_type,
                             )
                     bank = RegisterBank(registers)

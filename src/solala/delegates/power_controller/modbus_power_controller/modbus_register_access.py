@@ -1,12 +1,15 @@
 from abc import abstractmethod, ABC
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
+from typing import cast
 
 from pymodbus.client import ModbusTcpClient
 from pymodbus.pdu import ModbusPDU
 
 from solala.logger import LOGGER
-from solala.register import ReadOnlyError, RegisterType, RegisterValue
+from solala.registers.errors import ReadOnlyError
+from solala.registers.register_constraint import RegisterConstraint
+from solala.registers.types import RegisterType, RegisterValue, value_okay
 
 NEXT_SF = -1  # The special scale factor address to use to nominate the next register.
 
@@ -78,13 +81,27 @@ class RegisterContext:
 class RegisterAccess(ABC):
     """
     Abstract base class for defining reading and writing operations to a Modbus register.
+
     An implementation of this class takes into account the datatype of the register,
     including the number of atomic 16-bit registers to read/write and any scaling factor.
+    The keyword-only `writable` argument contains the ordered write constraints.
+    An empty iterable defines read-only access. I.e., a writable register must be
+    provided with at least one constraint.
+
+    Application writes go through WritableModbusRegister, which validates
+    the declared register type and evaluates the constraints before I/O.
+    Access methods do not evaluate constraints. Their checks protect the
+    low-level encoding and readback operations.
     """
 
-    def __init__(self, register_type: RegisterType, writable: bool) -> None:
+    def __init__(
+            self,
+            register_type: RegisterType,
+            *,
+            writable: Iterable[RegisterConstraint] = (),
+    ) -> None:
         self.register_type = register_type
-        self.writable = writable
+        self.writable = tuple(writable)
 
     @abstractmethod
     def get(self, context: RegisterContext) -> RegisterValue:
@@ -92,6 +109,9 @@ class RegisterAccess(ABC):
 
     @abstractmethod
     def set(self, context: RegisterContext, value: RegisterValue) -> None:
+        """
+        Encode and write a value already validated by the register interface.
+        """
         ...
 
     @abstractmethod
@@ -103,6 +123,8 @@ class RegisterAccess(ABC):
     ) -> Iterator[tuple[str, bool]]:
         """
         Return an iterator for a verified write to the Modbus device.
+
+        The register interface validates the requested value before delegation.
 
         Consume the iterator to completion to finish the write and readback
         verification and to propagate any errors.
@@ -120,42 +142,66 @@ class RegisterAccess(ABC):
         ...
 
 
-def uint16(addr: int, writable: bool = False) -> RegisterAccess:
+def uint16(
+        addr: int,
+        *,
+        writable: Iterable[RegisterConstraint] = (),
+) -> RegisterAccess:
     """
     Define an unsigned 16-bit unsigned integer register, at the given relative address.
     """
     return RegisterAccessInt(addr, count=1, signed=False, writable=writable)
 
 
-def int16(addr: int, writable: bool = False) -> RegisterAccess:
+def int16(
+        addr: int,
+        *,
+        writable: Iterable[RegisterConstraint] = (),
+) -> RegisterAccess:
     """
     Define a signed 16-bit unsigned integer register at the given relative address.
     """
     return RegisterAccessInt(addr, count=1, signed=True, writable=writable)
 
 
-def uint32(addr: int, writable: bool = False) -> RegisterAccess:
+def uint32(
+        addr: int,
+        *,
+        writable: Iterable[RegisterConstraint] = (),
+) -> RegisterAccess:
     """
     Define an unsigned 32-bit unsigned integer register, at the given relative address.
     """
     return RegisterAccessInt(addr, count=2, signed=False, writable=writable)
 
 
-def uint64(addr: int, writable: bool = False) -> RegisterAccess:
+def uint64(
+        addr: int,
+        *,
+        writable: Iterable[RegisterConstraint] = (),
+) -> RegisterAccess:
     """
     Define an unsigned 64-bit unsigned integer register, at the given relative address.
     """
     return RegisterAccessInt(addr, count=4, signed=False, writable=writable)
 
 
-def int32(addr: int, writable: bool = False) -> RegisterAccess:
+def int32(
+        addr: int,
+        *,
+        writable: Iterable[RegisterConstraint] = (),
+) -> RegisterAccess:
     """
     Define a signed 32-bit unsigned integer register at the given relative address.
     """
     return RegisterAccessInt(addr, count=2, signed=True, writable=writable)
 
 
-def int64(addr: int, writable: bool = False) -> RegisterAccess:
+def int64(
+        addr: int,
+        *,
+        writable: Iterable[RegisterConstraint] = (),
+) -> RegisterAccess:
     """
     Define a signed 64-bit unsigned integer register at the given relative address.
     """
@@ -190,7 +236,12 @@ def str16(addr: int) -> RegisterAccess:
     return RegisterAccessStr(addr, count=16)
 
 
-def scaled_uint16(addr: int, scale_addr: int, writable: bool = False) -> RegisterAccess:
+def scaled_uint16(
+        addr: int,
+        scale_addr: int,
+        *,
+        writable: Iterable[RegisterConstraint] = (),
+) -> RegisterAccess:
     """
     Define a scaled unsigned integer at the given relative address.
     Internal format: uint16 & scale-factor.
@@ -198,7 +249,12 @@ def scaled_uint16(addr: int, scale_addr: int, writable: bool = False) -> Registe
     return RegisterAccessScaled(addr, scale_addr, 1, signed=False, writable=writable)
 
 
-def scaled_int16(addr: int, scale_addr: int, writable: bool = False) -> RegisterAccess:
+def scaled_int16(
+        addr: int,
+        scale_addr: int,
+        *,
+        writable: Iterable[RegisterConstraint] = (),
+) -> RegisterAccess:
     """
     Define a scaled unsigned integer at the given relative address.
     Internal format: int16 & scale-factor.
@@ -206,7 +262,12 @@ def scaled_int16(addr: int, scale_addr: int, writable: bool = False) -> Register
     return RegisterAccessScaled(addr, scale_addr, 1, signed=True, writable=writable)
 
 
-def scaled_uint32(addr: int, scale_addr: int, writable: bool = False) -> RegisterAccess:
+def scaled_uint32(
+        addr: int,
+        scale_addr: int,
+        *,
+        writable: Iterable[RegisterConstraint] = (),
+) -> RegisterAccess:
     """
     Define a scaled unsigned integer at the given relative address.
     Internal format: uint32 & scale-factor.
@@ -214,7 +275,12 @@ def scaled_uint32(addr: int, scale_addr: int, writable: bool = False) -> Registe
     return RegisterAccessScaled(addr, scale_addr, 2, signed=False, writable=writable)
 
 
-def scaled_int32(addr: int, scale_addr: int, writable: bool = False) -> RegisterAccess:
+def scaled_int32(
+        addr: int,
+        scale_addr: int,
+        *,
+        writable: Iterable[RegisterConstraint] = (),
+) -> RegisterAccess:
     """
     Define a scaled unsigned integer at the given relative address.
     Internal format: int32 & scale-factor.
@@ -359,7 +425,7 @@ class RegisterAccessStr(RegisterAccess):
             addr: Relative address of the first register (relative to the SunSpec model start, counting from one).
             count: Number of 16-bit registers occupied by the string.
         """
-        super().__init__(register_type=str, writable=False)
+        super().__init__(register_type=str)
         self.addr = addr
         self.count = count
 
@@ -384,7 +450,14 @@ class RegisterAccessInt(RegisterAccess):
     Access an integer stored across one or more consecutive Modbus registers.
     """
 
-    def __init__(self, addr: int, count: int, signed: bool, writable: bool) -> None:
+    def __init__(
+            self,
+            addr: int,
+            count: int,
+            signed: bool,
+            *,
+            writable: Iterable[RegisterConstraint] = (),
+    ) -> None:
         """
         Initialise integer register access.
 
@@ -392,7 +465,7 @@ class RegisterAccessInt(RegisterAccess):
             addr: Relative address of the first register (relative to the SunSpec model start, counting from one).
             count: Number of 16-bit registers occupied by the integer.
             signed: Whether the integer is signed (versus unsigned).
-            writable: Whether the register can be written or not.
+            writable: Write constraints. An empty iterable makes the access read-only.
         """
         super().__init__(register_type=int, writable=writable)
         self.addr = addr
@@ -406,8 +479,9 @@ class RegisterAccessInt(RegisterAccess):
     def _check_valid_value(self, value: RegisterValue) -> int:
         if not self.writable:
             raise ReadOnlyError()
-        if not isinstance(value, int):
+        if not value_okay(value, self.register_type):
             raise TypeError(type(value))
+        value = cast(int, value)
         if value < 0 and not self.signed:
             raise ValueError('Value is negative but register is unsigned')
         return value
@@ -476,7 +550,15 @@ class RegisterAccessScaled(RegisterAccess):
     The scale factor is a signed 16-bit integer representing a power of ten.
     """
 
-    def __init__(self, addr: int, scale_addr: int, count: int, signed: bool, writable: bool) -> None:
+    def __init__(
+            self,
+            addr: int,
+            scale_addr: int,
+            count: int,
+            signed: bool,
+            *,
+            writable: Iterable[RegisterConstraint] = (),
+    ) -> None:
         """
         Initialise scaled integer register access.
 
@@ -486,7 +568,7 @@ class RegisterAccessScaled(RegisterAccess):
                 NEXT_SF to use the register immediately after the value.
             count: Number of 16-bit registers occupied by the value.
             signed: Whether the value is signed.
-            writable: Whether the register can be written.
+            writable: Write constraints. An empty iterable makes the access read-only.
         """
         super().__init__(register_type=float, writable=writable)
         self.addr = addr
@@ -528,8 +610,9 @@ class RegisterAccessScaled(RegisterAccess):
     def _check_valid_value(self, value: RegisterValue) -> int | float:
         if not self.writable:
             raise ReadOnlyError()
-        if not isinstance(value, int | float):
+        if not value_okay(value, self.register_type):
             raise TypeError(type(value))
+        value = cast(int | float, value)
         if value < 0 and not self.signed:
             raise ValueError('Value is negative but register is unsigned')
         return value

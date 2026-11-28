@@ -9,8 +9,10 @@ from solala.delegates.power_controller.modbus_power_controller.modbus_register_a
     RegisterAccess, MODBUS_MODEL
 from solala.delegates.power_controller.modbus_power_controller.modbus_registers import MODELS, mppt_modules, MPPT_MODEL
 from solala.logger import LOGGER
-from solala.register import Register, RegisterValue
-from solala.register_bank import RegisterBank
+from solala.registers.errors import ReadOnlyError
+from solala.registers.register import Register, WritableRegister
+from solala.registers.register_bank import RegisterBank
+from solala.registers.types import RegisterValue
 
 
 @dataclass
@@ -41,12 +43,25 @@ class ModbusRegister(Register):
                 how to interpret a Modbus register.
             context: The information needed by `access` to perform read and write operations.
         """
-        super().__init__(access.register_type, access.writable)
+        super().__init__(access.register_type)
         self._access: RegisterAccess = access
         self._context: RegisterContext = context
 
-    async def _get(self) -> RegisterValue:
+    async def get(self) -> RegisterValue:
         return self._access.get(self._context)
+
+
+class WritableModbusRegister(ModbusRegister, WritableRegister):
+    """
+    A Modbus register supporting ordinary and verified writes.
+    """
+
+    def __init__(self, access: RegisterAccess, context: RegisterContext) -> None:
+        if not access.writable:
+            raise ReadOnlyError()
+        WritableRegister.__init__(self, access.register_type, constraints=access.writable)
+        self._access = access
+        self._context = context
 
     async def _set(self, value: RegisterValue) -> None:
         self._access.set(self._context, value)
@@ -67,8 +82,22 @@ class ModbusRegister(Register):
 
         Yields:
             (message, error) for logging the protocol
+
+        Raises:
+            TypeError: If the value is not of the expected register type.
+            RegisterConstraintError: If a constraint rejects the value.
         """
-        return self._access.set_verified(self._context, value, force)
+        self._validate_write(value)
+        yield from self._access.set_verified(self._context, value, force)
+
+
+def _create_modbus_register(access: RegisterAccess, context: RegisterContext) -> ModbusRegister:
+    """
+    Expose a writable register when the Modbus access supports writes.
+    """
+    if access.writable:
+        return WritableModbusRegister(access, context)
+    return ModbusRegister(access, context)
 
 
 type ModbusDevices = (
@@ -183,7 +212,7 @@ class Modbus(RegisterBank):
                         register_name if logical_device_id is None
                         else f'{logical_device_id}/{register_name}'
                     )
-                    device_registers[full_name] = ModbusRegister(register_access, context)
+                    device_registers[full_name] = _create_modbus_register(register_access, context)
 
         # Create fields
         self._clients: Sequence[ModbusTcpClient] = list(clients_by_client_id.values())

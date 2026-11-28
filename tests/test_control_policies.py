@@ -4,7 +4,8 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, call, patch
 
 from solala.constants import Constants
-from solala.control.modes_and_policies import BatteryMode, BatteryPolicy, InverterMode, InverterPolicy
+from solala.control.control_settings import ControlUpdate
+from solala.control.control_mode import BatteryMode, BatteryPolicy, InverterMode, InverterPolicy
 from solala.delegates.power_pricer.price import Price
 
 control_loop = importlib.import_module('solala.control.control_loop')
@@ -20,15 +21,17 @@ class ControlPolicyTestCase(unittest.IsolatedAsyncioTestCase):
         self.controller = AsyncMock()
         self.state.connections.controller = self.controller
         self.state.connections.pricer = AsyncMock()
-        self.state.control.prev_state.controller = self.controller
-        self.state.control.prev_state.control_mode.battery_mode = BatteryMode.ENABLE
-        self.state.control.prev_state.control_mode.inverter_mode = InverterMode.ENABLE
-        self.state.control.control_mode.battery_mode = BatteryMode.ENABLE
-        self.state.control.control_mode.inverter_mode = InverterMode.ENABLE
-        self.state.control.control_mode.start_charge_price_threshold = 10
-        self.state.control.control_mode.stop_charge_price_threshold = 20
-        self.state.control.control_mode.disable_export_price_threshold = -5
-        self.state.control.control_mode.enable_export_price_threshold = 5
+        self.state.prev_control.controller = self.controller
+        self.state.prev_control.control_mode.battery_mode = BatteryMode.ENABLE
+        self.state.prev_control.control_mode.inverter_mode = InverterMode.ENABLE
+        await self.state.control.update(ControlUpdate(
+            battery_mode=BatteryMode.ENABLE,
+            inverter_mode=InverterMode.ENABLE,
+            start_charge_price_threshold=10,
+            stop_charge_price_threshold=20,
+            disable_export_price_threshold=-5,
+            enable_export_price_threshold=5,
+        ))
         self.state_patch = patch.object(control_loop, '_CONTROL_STATE', self.state)
         self.state_patch.start()
         self.addCleanup(self.state_patch.stop)
@@ -61,11 +64,11 @@ class ControlPolicyTestCase(unittest.IsolatedAsyncioTestCase):
             await control_loop._control_step(self.state)
 
         self.assertFalse(self.state.control_changed.is_set())
-        self.assertIsNone(self.state.control.prev_state.controller)
+        self.assertIsNone(self.state.prev_control.controller)
         self.price_mock.assert_not_awaited()
 
     async def test_battery_charge_hysteresis_and_boundaries(self) -> None:
-        self.state.control.control_mode.battery_policy = BatteryPolicy.CHEAP_CHARGE
+        await self.state.control.update(ControlUpdate(battery_policy=BatteryPolicy.CHEAP_CHARGE))
         for price, expected in [
             (10, BatteryMode.ENABLE),
             (9, BatteryMode.FORCE_CHARGE),
@@ -77,12 +80,12 @@ class ControlPolicyTestCase(unittest.IsolatedAsyncioTestCase):
         ]:
             with self.subTest(buy_price=price):
                 await self.step(price, 100)
-                self.assertEqual(self.state.control.prev_state.control_mode.battery_mode, expected)
+                self.assertEqual(self.state.prev_control.control_mode.battery_mode, expected)
         self.assertEqual(self.controller.force_charge.await_count, 1)
         self.assertEqual(self.controller.enable_battery.await_count, 1)
 
     async def test_inverter_export_hysteresis_and_boundaries(self) -> None:
-        self.state.control.control_mode.inverter_policy = InverterPolicy.NEG_FEED_IN_ZERO_EXPORT
+        await self.state.control.update(ControlUpdate(inverter_policy=InverterPolicy.NEG_FEED_IN_ZERO_EXPORT))
         for price, expected in [
             (-5, InverterMode.ENABLE),
             (-6, InverterMode.ZERO_EXPORT),
@@ -94,7 +97,7 @@ class ControlPolicyTestCase(unittest.IsolatedAsyncioTestCase):
         ]:
             with self.subTest(feed_in_price=price):
                 await self.step(100, price)
-                self.assertEqual(self.state.control.prev_state.control_mode.inverter_mode, expected)
+                self.assertEqual(self.state.prev_control.control_mode.inverter_mode, expected)
         self.assertEqual(self.controller.zero_export.await_count, 4)
         self.assertEqual(self.controller.enable_inverter.await_count, 1)
         self.controller.zero_export.assert_any_await(change_duration=Constants.CONTROL_DURATION)
@@ -106,11 +109,11 @@ class ControlPolicyTestCase(unittest.IsolatedAsyncioTestCase):
                 (6, InverterMode.ENABLE),
         ):
             with self.subTest(feed_in=feed_in):
-                await control_loop.set_control(
+                await self.state.control.update(ControlUpdate(
                     inverter_mode=InverterMode.FIXED_LIMIT, inverter_policy=InverterPolicy.MANUAL,
-                )
+                ))
                 await self.step(100, feed_in)
-                await control_loop.set_control(inverter_policy=InverterPolicy.NEG_FEED_IN_ZERO_EXPORT)
+                await self.state.control.update(ControlUpdate(inverter_policy=InverterPolicy.NEG_FEED_IN_ZERO_EXPORT))
                 self.controller.fixed_limit.reset_mock()
                 await self.step(100, feed_in)
                 self.assertEqual((await control_loop.get_prev_control_mode()).inverter_mode, expected)
@@ -119,9 +122,9 @@ class ControlPolicyTestCase(unittest.IsolatedAsyncioTestCase):
                 self.controller.fixed_limit.assert_not_awaited()
 
     async def test_automatic_policy_preserves_fixed_limit_until_valid_price(self) -> None:
-        await control_loop.set_control(inverter_mode=InverterMode.FIXED_LIMIT, fixed_limit_pct=35)
+        await self.state.control.update(ControlUpdate(inverter_mode=InverterMode.FIXED_LIMIT, fixed_limit_pct=35))
         await self.step(100, 0)
-        await control_loop.set_control(inverter_policy=InverterPolicy.NEG_FEED_IN_ZERO_EXPORT)
+        await self.state.control.update(ControlUpdate(inverter_policy=InverterPolicy.NEG_FEED_IN_ZERO_EXPORT))
         self.controller.fixed_limit.reset_mock()
 
         with patch.object(control_loop.LOGGER, 'exception'):
@@ -142,29 +145,29 @@ class ControlPolicyTestCase(unittest.IsolatedAsyncioTestCase):
         self.controller.zero_export.assert_awaited_once_with(change_duration=Constants.CONTROL_DURATION)
 
     async def test_manual_modes_ignore_prices(self) -> None:
-        self.state.control.control_mode.battery_mode = BatteryMode.DISABLE
-        self.state.control.control_mode.inverter_mode = InverterMode.ZERO_EXPORT
+        await self.state.control.update(ControlUpdate(battery_mode=BatteryMode.DISABLE))
+        await self.state.control.update(ControlUpdate(inverter_mode=InverterMode.ZERO_EXPORT))
         await self.step(-100, -100)
-        self.assertEqual(self.state.control.control_mode.battery_mode, BatteryMode.DISABLE)
-        self.assertEqual(self.state.control.control_mode.inverter_mode, InverterMode.ZERO_EXPORT)
+        self.assertEqual((await self.state.control.snapshot()).battery_mode, BatteryMode.DISABLE)
+        self.assertEqual((await self.state.control.snapshot()).inverter_mode, InverterMode.ZERO_EXPORT)
         self.price_mock.assert_not_awaited()
         self.controller.disable_battery.assert_awaited_once()
         self.controller.zero_export.assert_awaited_once_with(change_duration=Constants.CONTROL_DURATION)
 
     async def test_missing_pricer_does_not_change_automatic_modes(self) -> None:
-        self.state.control.control_mode.battery_policy = BatteryPolicy.CHEAP_CHARGE
-        self.state.control.control_mode.inverter_policy = InverterPolicy.NEG_FEED_IN_ZERO_EXPORT
+        await self.state.control.update(ControlUpdate(battery_policy=BatteryPolicy.CHEAP_CHARGE))
+        await self.state.control.update(ControlUpdate(inverter_policy=InverterPolicy.NEG_FEED_IN_ZERO_EXPORT))
         self.state.connections.pricer = None
         await self.step(-100, -100)
-        self.assertEqual(self.state.control.control_mode.battery_mode, BatteryMode.ENABLE)
-        self.assertEqual(self.state.control.control_mode.inverter_mode, InverterMode.ENABLE)
+        self.assertEqual((await self.state.control.snapshot()).battery_mode, BatteryMode.ENABLE)
+        self.assertEqual((await self.state.control.snapshot()).inverter_mode, InverterMode.ENABLE)
         self.price_mock.assert_not_awaited()
         self.controller.force_charge.assert_not_awaited()
         self.controller.zero_export.assert_not_awaited()
 
     async def test_both_automatic_policies_fetch_cached_price(self) -> None:
-        self.state.control.control_mode.battery_policy = BatteryPolicy.CHEAP_CHARGE
-        self.state.control.control_mode.inverter_policy = InverterPolicy.NEG_FEED_IN_ZERO_EXPORT
+        await self.state.control.update(ControlUpdate(battery_policy=BatteryPolicy.CHEAP_CHARGE))
+        await self.state.control.update(ControlUpdate(inverter_policy=InverterPolicy.NEG_FEED_IN_ZERO_EXPORT))
         await self.step(9, -6)
         self.assertEqual(self.price_mock.await_count, 2)
         self.controller.force_charge.assert_awaited_once()
@@ -175,12 +178,12 @@ class ControlPolicyTestCase(unittest.IsolatedAsyncioTestCase):
         """
         Battery price failure must preserve the effective battery mode and allow inverter safety commands.
         """
-        self.state.control.control_mode.battery_policy = BatteryPolicy.CHEAP_CHARGE
-        self.state.control.control_mode.battery_mode = BatteryMode.ENABLE
-        self.state.control.prev_state.control_mode.battery_policy = BatteryPolicy.CHEAP_CHARGE
-        self.state.control.prev_state.control_mode.battery_mode = BatteryMode.FORCE_CHARGE
-        self.state.control.control_mode.inverter_mode = InverterMode.ZERO_EXPORT
-        self.state.control.prev_state.control_mode.inverter_mode = InverterMode.ZERO_EXPORT
+        await self.state.control.update(ControlUpdate(battery_policy=BatteryPolicy.CHEAP_CHARGE))
+        await self.state.control.update(ControlUpdate(battery_mode=BatteryMode.ENABLE))
+        self.state.prev_control.control_mode.battery_policy = BatteryPolicy.CHEAP_CHARGE
+        self.state.prev_control.control_mode.battery_mode = BatteryMode.FORCE_CHARGE
+        await self.state.control.update(ControlUpdate(inverter_mode=InverterMode.ZERO_EXPORT))
+        self.state.prev_control.control_mode.inverter_mode = InverterMode.ZERO_EXPORT
         self.price_mock.side_effect = RuntimeError('battery price lookup failed')
 
         with patch.object(control_loop.LOGGER, 'exception') as log_exception:
@@ -194,11 +197,11 @@ class ControlPolicyTestCase(unittest.IsolatedAsyncioTestCase):
             change_duration=Constants.CONTROL_DURATION
         )
         self.assertEqual(
-            self.state.control.prev_state.control_mode.battery_mode,
+            self.state.prev_control.control_mode.battery_mode,
             BatteryMode.FORCE_CHARGE,
         )
         self.assertEqual(
-            self.state.control.prev_state.control_mode.inverter_mode,
+            self.state.prev_control.control_mode.inverter_mode,
             InverterMode.ZERO_EXPORT,
         )
 
@@ -206,10 +209,10 @@ class ControlPolicyTestCase(unittest.IsolatedAsyncioTestCase):
         """
         A failed price lookup must not suppress the active zero-export keep-alive.
         """
-        self.state.control.control_mode.inverter_policy = InverterPolicy.NEG_FEED_IN_ZERO_EXPORT
-        self.state.control.control_mode.inverter_mode = InverterMode.ENABLE
-        self.state.control.prev_state.control_mode.inverter_policy = InverterPolicy.NEG_FEED_IN_ZERO_EXPORT
-        self.state.control.prev_state.control_mode.inverter_mode = InverterMode.ZERO_EXPORT
+        await self.state.control.update(ControlUpdate(inverter_policy=InverterPolicy.NEG_FEED_IN_ZERO_EXPORT))
+        await self.state.control.update(ControlUpdate(inverter_mode=InverterMode.ENABLE))
+        self.state.prev_control.control_mode.inverter_policy = InverterPolicy.NEG_FEED_IN_ZERO_EXPORT
+        self.state.prev_control.control_mode.inverter_mode = InverterMode.ZERO_EXPORT
         self.price_mock.side_effect = RuntimeError('price lookup failed')
 
         with patch.object(control_loop.LOGGER, 'exception') as log_exception:
@@ -222,18 +225,18 @@ class ControlPolicyTestCase(unittest.IsolatedAsyncioTestCase):
         )
         self.controller.enable_inverter.assert_not_awaited()
         self.assertEqual(
-            self.state.control.prev_state.control_mode.inverter_mode,
+            self.state.prev_control.control_mode.inverter_mode,
             InverterMode.ZERO_EXPORT,
         )
 
     async def test_failed_zero_export_is_logged_and_retried(self) -> None:
-        self.state.control.control_mode.inverter_mode = InverterMode.ZERO_EXPORT
+        await self.state.control.update(ControlUpdate(inverter_mode=InverterMode.ZERO_EXPORT))
         self.controller.zero_export.side_effect = [RuntimeError('command failed'), None]
 
         with patch.object(control_loop.LOGGER, 'exception') as log_exception:
             await self.step(100, 100)
-            self.assertEqual(self.state.control.prev_state.control_mode.inverter_mode, InverterMode.ZERO_EXPORT)
-            self.assertEqual(self.state.control.prev_state.inverter_commanded_mode, InverterMode.UNKNOWN)
+            self.assertEqual(self.state.prev_control.control_mode.inverter_mode, InverterMode.ZERO_EXPORT)
+            self.assertEqual(self.state.prev_control.inverter_commanded_mode, InverterMode.UNKNOWN)
             self.assertEqual(self.state.health.severity, control_loop.Severity.WARNING)
             await self.step(100, 100)
 
@@ -241,10 +244,10 @@ class ControlPolicyTestCase(unittest.IsolatedAsyncioTestCase):
         self.controller.zero_export.assert_awaited_with(change_duration=Constants.CONTROL_DURATION)
         log_exception.assert_called_once()
         self.assertEqual(self.state.health.severity, control_loop.Severity.LIVE)
-        self.assertEqual(self.state.control.prev_state.inverter_commanded_mode, InverterMode.ZERO_EXPORT)
+        self.assertEqual(self.state.prev_control.inverter_commanded_mode, InverterMode.ZERO_EXPORT)
 
     async def test_fixed_limit_retries_on_failure_and_stops_after_enable(self) -> None:
-        await control_loop.set_control(inverter_mode=InverterMode.FIXED_LIMIT, fixed_limit_pct=37.125)
+        await self.state.control.update(ControlUpdate(inverter_mode=InverterMode.FIXED_LIMIT, fixed_limit_pct=37.125))
         self.controller.fixed_limit.side_effect = [RuntimeError('command failed'), None, None]
 
         with patch.object(control_loop.LOGGER, 'exception') as log_exception:
@@ -252,16 +255,16 @@ class ControlPolicyTestCase(unittest.IsolatedAsyncioTestCase):
             effective = await control_loop.get_prev_control_mode()
             self.assertEqual(effective.inverter_mode, InverterMode.FIXED_LIMIT)
             self.assertEqual(effective.fixed_limit_pct, 37.125)
-            self.assertEqual(self.state.control.prev_state.inverter_commanded_mode, InverterMode.UNKNOWN)
+            self.assertEqual(self.state.prev_control.inverter_commanded_mode, InverterMode.UNKNOWN)
             self.assertEqual(self.state.health.severity, control_loop.Severity.WARNING)
             self.assertIn('37.125%', log_exception.call_args.args[0])
             await self.step(100, 100)
 
         self.assertEqual(self.state.health.severity, control_loop.Severity.LIVE)
-        self.assertEqual(self.state.control.prev_state.inverter_commanded_mode, InverterMode.FIXED_LIMIT)
-        await control_loop.set_control(fixed_limit_pct=20.5)
+        self.assertEqual(self.state.prev_control.inverter_commanded_mode, InverterMode.FIXED_LIMIT)
+        await self.state.control.update(ControlUpdate(fixed_limit_pct=20.5))
         await self.step(100, 100)
-        await control_loop.set_control(inverter_mode=InverterMode.ENABLE)
+        await self.state.control.update(ControlUpdate(inverter_mode=InverterMode.ENABLE))
         await self.step(100, 100)
         self.controller.enable_inverter.assert_awaited_once()
         duration = Constants.CONTROL_DURATION
@@ -272,7 +275,7 @@ class ControlPolicyTestCase(unittest.IsolatedAsyncioTestCase):
         ])
 
     async def test_failed_keep_alive_supersedes_failed_manual_enable(self) -> None:
-        await control_loop.set_control(inverter_mode=InverterMode.DISABLE)
+        await self.state.control.update(ControlUpdate(inverter_mode=InverterMode.DISABLE))
         await self.step(100, 100)
         duration = Constants.CONTROL_DURATION
         self.controller.enable_inverter.side_effect = RuntimeError('enable failed')
@@ -283,7 +286,7 @@ class ControlPolicyTestCase(unittest.IsolatedAsyncioTestCase):
                 (InverterMode.FIXED_LIMIT, self.controller.fixed_limit, (37.125,)),
         ):
             with self.subTest(mode=mode), self.assertLogs('solala', level='ERROR') as logs:
-                await control_loop.set_control(inverter_mode=InverterMode.ENABLE)
+                await self.state.control.update(ControlUpdate(inverter_mode=InverterMode.ENABLE))
                 await self.step(100, 100)
                 current = await control_loop.get_control_mode()
                 self.assertEqual(current.inverter_mode, InverterMode.UNKNOWN)
@@ -291,28 +294,28 @@ class ControlPolicyTestCase(unittest.IsolatedAsyncioTestCase):
 
                 command.reset_mock()
                 command.side_effect = [RuntimeError('keep-alive failed'), None]
-                await control_loop.set_control(inverter_mode=mode, fixed_limit_pct=37.125)
+                await self.state.control.update(ControlUpdate(inverter_mode=mode, fixed_limit_pct=37.125))
                 await self.step(100, 100)
                 current = await control_loop.get_control_mode()
                 self.assertEqual(current.inverter_mode, mode)
                 self.assertEqual(current.fixed_limit_pct, 37.125)
-                self.assertEqual(self.state.control.prev_state.inverter_commanded_mode, InverterMode.UNKNOWN)
+                self.assertEqual(self.state.prev_control.inverter_commanded_mode, InverterMode.UNKNOWN)
                 self.assertEqual(self.state.health.severity, control_loop.Severity.WARNING)
 
                 await self.step(100, 100)
                 self.assertEqual(command.await_args_list, [call(*args, change_duration=duration)] * 2)
-                self.assertEqual(self.state.control.prev_state.inverter_commanded_mode, mode)
+                self.assertEqual(self.state.prev_control.inverter_commanded_mode, mode)
                 self.assertEqual(self.state.health.severity, control_loop.Severity.LIVE)
                 self.assertTrue(any('Inverter command failed' in record.getMessage() for record in logs.records))
 
     async def test_failed_disable_inverter_is_logged_and_retried(self) -> None:
-        self.state.control.control_mode.inverter_mode = InverterMode.DISABLE
+        await self.state.control.update(ControlUpdate(inverter_mode=InverterMode.DISABLE))
         self.controller.disable_inverter.side_effect = [RuntimeError('command failed'), None]
 
         with patch.object(control_loop.LOGGER, 'exception') as log_exception:
             await self.step(100, 100)
-            self.assertEqual(self.state.control.prev_state.control_mode.inverter_mode, InverterMode.DISABLE)
-            self.assertEqual(self.state.control.prev_state.inverter_commanded_mode, InverterMode.UNKNOWN)
+            self.assertEqual(self.state.prev_control.control_mode.inverter_mode, InverterMode.DISABLE)
+            self.assertEqual(self.state.prev_control.inverter_commanded_mode, InverterMode.UNKNOWN)
             self.assertEqual(self.state.health.severity, control_loop.Severity.WARNING)
             await self.step(100, 100)
 
@@ -320,7 +323,7 @@ class ControlPolicyTestCase(unittest.IsolatedAsyncioTestCase):
         self.controller.disable_inverter.assert_awaited_with(change_duration=Constants.CONTROL_DURATION)
         log_exception.assert_called_once()
         self.assertEqual(self.state.health.severity, control_loop.Severity.LIVE)
-        self.assertEqual(self.state.control.prev_state.inverter_commanded_mode, InverterMode.DISABLE)
+        self.assertEqual(self.state.prev_control.inverter_commanded_mode, InverterMode.DISABLE)
 
 
 if __name__ == '__main__':

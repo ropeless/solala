@@ -139,6 +139,19 @@ class TeslaLifetimeEnergyTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await bank['lifetime/energy_wh'].get(), 1250)
         self.assertEqual(self.consumer._client.get.await_count, 3)
 
+    async def test_discovered_numeric_register_accepts_a_fractional_sample(self) -> None:
+        self.consumer._client.get = AsyncMock(side_effect=[
+            response(vitals()), response({'energy_wh': 1200}),
+            response({'energy_wh': 1250}), response({'energy_wh': 1250.5}),
+        ])
+        bank = await self.consumer.get_registers()
+        register = bank['lifetime/energy_wh']
+        self.assertIs(type(await register.get()), int)
+        self.assertIs(await self.consumer.get_registers(), bank)
+        self.assertEqual(await register.get(), 1250.5)
+        self.assertIs(register.reg_type, float)
+        self.assertIs(bank['vital/contactor_closed'].reg_type, bool)
+
     async def test_lifetime_failure_is_retried(self) -> None:
         self.consumer._client.get = AsyncMock(side_effect=[
             response(vitals()), httpx.ConnectError('offline'),

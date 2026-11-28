@@ -2,8 +2,9 @@ from enum import Enum, auto
 from functools import partial
 
 from solala.delegates.power_controller.power_controller import PowerController, PowerStatus
-from solala.register import CallRegister, RegisterValue, check_value
-from solala.register_bank import RegisterBank
+from solala.registers.register import CallRegister
+from solala.registers.register_bank import RegisterBank
+from solala.registers.types import RegisterValue, check_value
 from solala.utils.json_extras import JSONDict
 from solala.utils.time_extras import now
 from solala.utils.dummy_failure import (
@@ -119,8 +120,8 @@ class DummyPowerController(PowerController):
         self.accumulated_battery_energy_discharge: float = 0
 
         self.registers = RegisterBank({
-            key: CallRegister(partial(self._get_connection_value, key))
-            for key in self._connection_values()
+            key: CallRegister(partial(self._get_connection_value, key), str if isinstance(value, str) else float)
+            for key, value in self._connection_values().items()
         })
 
         self.update_status()

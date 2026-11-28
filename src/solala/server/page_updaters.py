@@ -17,12 +17,14 @@ from nicegui.elements.mixins.content_element import ContentElement
 from solala.constants import GUI_DATE_FORMAT, GUI_TIME_FORMAT, Units, Constants
 from solala.control import control_loop
 from solala.control.loop_listener import LoopListener
-from solala.control.modes_and_policies import InverterMode, InverterPolicy, BatteryMode, BatteryPolicy, ControlMode
+from solala.control.control_mode import InverterMode, InverterPolicy, BatteryMode, BatteryPolicy, ControlMode
+from solala.control.control_settings import ControlUpdate
 from solala.delegates.power_pricer.price import Price
 from solala.delegates.solar_forecaster.solar_forecast import DailySolarForecast, SolarForecast
 from solala.delegates.solar_forecaster.weather_code import WeatherCode
 from solala.logger import LOGGER
-from solala.register import RegisterValue, RegisterValueUnavailable
+from solala.registers.errors import RegisterValueUnavailable
+from solala.registers.types import RegisterValue
 from solala.server.graph_interpolator import GraphingInterpolator
 from solala.server.graphs import ChargeChart, PriceChart, PowerChart, EnergyChart
 from solala.server.icons import weather_code_to_icon_url
@@ -84,10 +86,11 @@ class InverterButtonUpdater(LoopListener):
         )
 
     async def _click(self, mode: InverterMode | None, policy: InverterPolicy) -> None:
-        await control_loop.set_control(
-            inverter_mode=mode,
-            inverter_policy=policy,
-        )
+        controls = control_loop.get_control_settings()
+        if mode is None:
+            await controls.update(ControlUpdate(inverter_policy=policy))
+        else:
+            await controls.request_inverter_mode(mode)
         _button_visual_update(
             self._mode_buttons,
             self._policy_buttons,
@@ -136,10 +139,11 @@ class BatteryButtonUpdater(LoopListener):
         )
 
     async def _click(self, mode: BatteryMode | None, policy: BatteryPolicy) -> None:
-        await control_loop.set_control(
-            battery_mode=mode,
-            battery_policy=policy,
-        )
+        controls = control_loop.get_control_settings()
+        if mode is None:
+            await controls.update(ControlUpdate(battery_policy=policy))
+        else:
+            await controls.request_battery_mode(mode)
         _button_visual_update(
             self._mode_buttons,
             self._policy_buttons,

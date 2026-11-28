@@ -93,7 +93,9 @@ command outcome; it is not a measurement of the physical device state.
 
 The control loop remembers the failed attempt separately from the reported
 mode so that publishing UNKNOWN does **not** automatically retry the failed
-one-shot command. A user can explicitly select a mode again, including the
+one-shot command. `ControlSettings` retains the user request and only reports
+a failure for the battery or inverter request revision the loop attempted.
+A user can explicitly select a mode again, including the
 same mode that failed. Each failed explicit attempt increases the issue's
 occurrence count. A subsequent successful mode command updates the reported
 mode and clears that command's WARNING. An automatic policy remains selected

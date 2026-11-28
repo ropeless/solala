@@ -4,11 +4,15 @@ from collections.abc import Iterable
 from contextlib import contextmanager
 from typing import Iterator
 
-from solala.delegates.power_controller.modbus_power_controller.modbus import Modbus, ModbusDevice, ModbusRegister
+from solala.delegates.power_controller.modbus_power_controller.modbus import (
+    Modbus, ModbusDevice, WritableModbusRegister,
+)
 from solala.delegates.power_controller.power_controller import PowerController, PowerStatus
 from solala.logger import LOGGER
-from solala.register import Register, AsyncCallRegister
-from solala.register_bank import RegisterBank
+from solala.registers.register import CallRegister, Register
+from solala.registers.register_bank import RegisterBank
+from solala.registers.register_constraint import PERCENTAGE
+from solala.registers.types import value_okay
 from solala.utils.json_extras import JSONDict, JSONValue
 
 # Prefixes used for logging
@@ -87,9 +91,15 @@ class ModbusPowerController(PowerController):
             power_control_slaves: Whether inverter power curtailment should also be
                 applied to slave inverters. If False, curtailment is applied only
                 to the master inverter.
-            default_MinRsvPct: Minimum reserve battery percentage
+            default_MinRsvPct: Minimum battery reserve from 0 to 100 percent.
             default_WMaxLimPct_RvrtTms: Control reversion time in seconds
+
+        Raises:
+            ValueError: If the battery reserve is not a finite percentage from 0 to 100.
         """
+        if not value_okay(default_MinRsvPct, float) or not PERCENTAGE.accepts(default_MinRsvPct):
+            raise ValueError('default_MinRsvPct must be a finite percentage from 0 to 100')
+
         self._modbus: Modbus = modbus
         self._master = master
         self._slaves = list(slaves)
@@ -165,7 +175,7 @@ class ModbusPowerController(PowerController):
             self._connection_info['unnamed_device'] = unnamed_device
 
         registers: dict[str, Register] = dict(self._modbus)
-        registers[_INVERTER_LIMIT_NAME] = AsyncCallRegister(self.get_inverter_limit, float)
+        registers[_INVERTER_LIMIT_NAME] = CallRegister(self.get_inverter_limit, float)
         self._registers: RegisterBank = RegisterBank(registers)
 
     def connect(self) -> None:
@@ -235,7 +245,7 @@ class ModbusPowerController(PowerController):
         """
         try:
             value = await self._modbus[name].get()
-            if not isinstance(value, (int, float)):
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise TypeError(f'expected numeric register {name!r}, got {type(value)}')
             return value
         except Exception as err:
@@ -546,8 +556,8 @@ class ModbusPowerController(PowerController):
         if not math.isfinite(value):
             raise ValueError(f'SET {name}: non-finite requested value {value!r}')
 
-        register = self._modbus[name]
-        assert isinstance(register, ModbusRegister)
+        register = self._modbus[name].as_writable()
+        assert isinstance(register, WritableModbusRegister)
 
         message: str
         error: bool
@@ -572,7 +582,7 @@ class ModbusPowerController(PowerController):
         """
         value = await self._modbus[name].get()
         LOGGER.info(f'GET {name}: {value!r}')
-        if not isinstance(value, (int, float)):
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
             msg = f'getting register {name!r}: Expected int or float, got {type(value)}'
             LOGGER.error(msg)
             raise TypeError(msg)

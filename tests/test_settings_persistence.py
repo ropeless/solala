@@ -7,6 +7,10 @@ from threading import get_ident
 from unittest.mock import AsyncMock, patch
 
 import solala.control.control_loop as control_loop
+from solala.control.control_loop_error import ControlLoopError
+from solala.control.control_register import build_control_registers
+from solala.control.control_settings import ControlUpdate
+from solala.control.control_mode import BatteryMode
 from solala.settings import (
     DatabaseConnection, DummyConsumerConnection, DummyControllerConnection, DummyPricerConnection,
     DummySolarForecasterConnection, Settings,
@@ -28,6 +32,45 @@ class SettingsPersistenceTestCase(unittest.IsolatedAsyncioTestCase):
         state_patch.start()
         self.addCleanup(state_patch.stop)
 
+    async def test_control_register_write_updates_cached_bank_and_persists(self) -> None:
+        manager = control_loop.RegisterManager(
+            build_control_registers(self.state.control), control_loop.get_power_status, control_loop.get_price_now,
+        )
+        with patch.object(control_loop, '_REGISTERS', manager), patch.object(control_loop, 'log_info'):
+            bank = control_loop.get_register_bank()
+            start = bank['status/parameter/start_charge_price_threshold'].as_writable()
+            stop = await bank['status/parameter/stop_charge_price_threshold'].get()
+
+            with self.assertRaisesRegex(ControlLoopError, 'start must be less than stop'):
+                await start.set(stop)
+            self.assertFalse(self.settings_path.exists())
+            self.assertFalse(self.state.control_changed.is_set())
+
+            await start.set(-2.5)
+            self.assertTrue(self.state.control_changed.is_set())
+            self.assertIs(control_loop.get_register_bank(), bank)
+            self.assertEqual(await start.get(), -2.5)
+
+        saved_settings = Settings.model_validate_json(self.settings_path.read_bytes())
+        self.assertEqual(saved_settings.start_charge_price_threshold, -2.5)
+        self.assertEqual(saved_settings.stop_charge_price_threshold, stop)
+
+    async def test_later_save_preserves_the_reported_unknown_mode(self) -> None:
+        controls = self.state.control
+        with patch.object(control_loop, 'log_info'):
+            await controls.request_battery_mode(BatteryMode.DISABLE)
+            step = await controls.take_for_step()
+            await controls.report_failed_modes(step, battery=True, inverter=False)
+            self.assertIs((await controls.snapshot()).battery_mode, BatteryMode.DISABLE)
+            saved_before = Settings.model_validate_json(self.settings_path.read_bytes())
+            self.assertIs(saved_before.battery_mode, BatteryMode.DISABLE)
+
+            await controls.update(ControlUpdate(fixed_limit_pct=30))
+
+        saved_after = Settings.model_validate_json(self.settings_path.read_bytes())
+        self.assertIs(saved_after.battery_mode, BatteryMode.UNKNOWN)
+        self.assertEqual(saved_after.fixed_limit_pct, 30)
+
     async def test_concurrent_saves_write_latest_snapshot(self) -> None:
         first_started = asyncio.Event()
         release_first = asyncio.Event()
@@ -47,11 +90,11 @@ class SettingsPersistenceTestCase(unittest.IsolatedAsyncioTestCase):
             patch.object(control_loop, 'log_info'),
         ):
             async with asyncio.timeout(5), asyncio.TaskGroup() as saves:
-                saves.create_task(control_loop.set_control(fixed_limit_pct=25))
+                saves.create_task(self.state.control.update(ControlUpdate(fixed_limit_pct=25)))
                 try:
                     await first_started.wait()
                     self.state.control_changed.clear()
-                    second = saves.create_task(control_loop.set_control(fixed_limit_pct=35))
+                    second = saves.create_task(self.state.control.update(ControlUpdate(fixed_limit_pct=35)))
                     await self.state.control_changed.wait()
                     self.assertEqual((await control_loop.get_settings()).fixed_limit_pct, 35)
                     self.assertFalse(second.done())
@@ -72,8 +115,8 @@ class SettingsPersistenceTestCase(unittest.IsolatedAsyncioTestCase):
         original_get_settings = control_loop._get_settings
         original_write = control_loop._write_settings_file
 
-        def observe_snapshot(state: control_loop._ControlState) -> Settings:
-            settings = original_get_settings(state)
+        async def observe_snapshot(state: control_loop._ControlState) -> Settings:
+            settings = await original_get_settings(state)
             if settings.forecaster == replacement:
                 replacement_captured.set()
             return settings
@@ -88,13 +131,14 @@ class SettingsPersistenceTestCase(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(control_loop, 'log_info'))
         await control_loop.connect_forecaster(first)
         self.addAsyncCleanup(control_loop.disconnect_forecaster)
+        limit = build_control_registers(self.state.control)['status/parameter/fixed_limit_pct'].as_writable()
 
         with (
             patch.object(control_loop, '_get_settings', side_effect=observe_snapshot),
             patch.object(control_loop, '_write_settings_in_thread', side_effect=pause_control_write),
         ):
             async with asyncio.timeout(5), asyncio.TaskGroup() as saves:
-                saves.create_task(control_loop.set_control(fixed_limit_pct=35))
+                saves.create_task(limit.set(35))
                 try:
                     await control_write_started.wait()
                     replacing = saves.create_task(control_loop.connect_forecaster(replacement))
@@ -331,7 +375,7 @@ class SettingsPersistenceTestCase(unittest.IsolatedAsyncioTestCase):
 
     async def test_settings_snapshot_enforces_lock_order(self) -> None:
         with self.assertRaisesRegex(RuntimeError, 'Lock order violation'):
-            async with self.state.control.lock:
+            async with self.state.control._lock:
                 await control_loop.get_settings()
 
     async def test_forecaster_write_leaves_connections_lock_available(self) -> None:
@@ -376,7 +420,7 @@ class SettingsPersistenceTestCase(unittest.IsolatedAsyncioTestCase):
             patch.object(control_loop, 'log_info'),
             patch.object(control_loop, 'log_error') as log_error,
         ):
-            await control_loop.set_control(fixed_limit_pct=35)
+            await self.state.control.update(ControlUpdate(fixed_limit_pct=35))
             log_error.assert_not_called()
 
         self.assertTrue(self.state.control_changed.is_set())

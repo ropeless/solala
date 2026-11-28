@@ -3,7 +3,7 @@ from types import TracebackType
 from typing import Self
 
 from solala.delegates.power_controller.power_status import PowerStatus
-from solala.register_bank import RegisterBank
+from solala.registers.register_bank import RegisterBank
 from solala.utils.json_extras import JSONDict
 
 

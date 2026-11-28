@@ -163,6 +163,7 @@ class MatterPowerConsumerTestCase(unittest.IsolatedAsyncioTestCase):
     async def test_diagnostic_registers_and_flattening(self) -> None:
         self.attributes['0/40/1'] = 'Vendor'
         self.attributes['1/145/1'] = {'0': 1234000}
+        self.attributes['1/99/1'] = 25
         excluded_clusters = (31, 48, 49, 53, 54, 62)
         for cluster in excluded_clusters:
             self.attributes[f'0/{cluster}/0'] = 'sensitive'
@@ -174,11 +175,27 @@ class MatterPowerConsumerTestCase(unittest.IsolatedAsyncioTestCase):
             bank = await self.consumer.get_registers()
         self.assertEqual(await bank['0/40/1'].get(), 'Vendor')
         self.assertEqual(await bank['1/145/1/0'].get(), 1234000)
+        self.assertIs(bank['1/145/1/0'].reg_type, int)
+        self.assertIs(bank['1/144/8'].reg_type, int)
+        self.assertIs(bank['1/99/1'].reg_type, float)
         self.assertFalse(bank['1/145/1/0'].writable)
         self.assertFalse(bank['1/144/8'].writable)
         for cluster in excluded_clusters:
             self.assertNotIn(f'0/{cluster}/0', bank)
         self.assertNotIn('1/99/0', bank)
+
+    async def test_discovered_register_keeps_published_type_when_sample_disagrees(self) -> None:
+        self.attributes['1/144/8'] = 125000.5
+        with patch.object(self.consumer, '_node_attributes', new=AsyncMock(return_value=self.attributes)):
+            bank = await self.consumer.get_registers()
+            register = bank['1/144/8']
+            self.assertIs(register.reg_type, int)
+            with self.assertRaises(TypeError):
+                await register.get()
+
+            self.attributes['1/144/8'] = 125000
+            self.assertIs(await self.consumer.get_registers(), bank)
+            self.assertEqual(await register.get(), 125000)
 
     async def test_invalid_measurement_raises_connection_error(self) -> None:
         self.attributes['1/144/8'] = 'bad'

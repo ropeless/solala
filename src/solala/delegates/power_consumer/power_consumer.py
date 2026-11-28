@@ -3,8 +3,10 @@ from types import TracebackType
 from typing import Self, final
 
 from solala.delegates.power_consumer.consumer_status import ConsumerStatus
-from solala.register import ReadOnlyError, Register, RegisterValue
-from solala.register_bank import RegisterBank
+from solala.registers.errors import ReadOnlyError
+from solala.registers.register import Register, WritableRegister
+from solala.registers.register_bank import RegisterBank
+from solala.registers.types import RegisterValue
 from solala.utils.json_extras import JSONDict
 
 
@@ -77,6 +79,15 @@ class PowerConsumer(ABC):
     def can_switch(self) -> bool:
         return self._can_switch
 
+    def _switch_register(self) -> Register:
+        """
+        Create a switch register for a delegate to include in its register bank.
+        """
+        if self.can_switch:
+            return _WritableSwitchRegister(self)
+        else:
+            return _SwitchRegister(self)
+
     @final
     async def get_switch(self) -> bool:
         """
@@ -134,26 +145,20 @@ class PowerConsumer(ABC):
         await self.close()
 
 
-class SwitchRegister(Register):
+class _SwitchRegister(Register):
     """
-    A register to expose the switch of a power consumer.
-
-    This is a helper class for implementers of `PowerConsumer`.
+    Expose the switch state of a power consumer.
     """
 
     def __init__(self, consumer: PowerConsumer) -> None:
-        """
-        Initialise the register giving access to the switch of a power consumer.
+        super().__init__(bool)
+        self._consumer = consumer
 
-        Args:
-            consumer: The power consumer.
-        """
-        super().__init__(bool, consumer.can_switch)
-        self._consumer: PowerConsumer = consumer
-
-    async def _get(self) -> bool:
+    async def get(self) -> bool:
         return await self._consumer.get_switch()
 
+
+class _WritableSwitchRegister(_SwitchRegister, WritableRegister):
     async def _set(self, value: RegisterValue) -> None:
         assert isinstance(value, bool), 'should be ensured by the parent class'
         await self._consumer.set_switch(value)

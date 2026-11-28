@@ -4,16 +4,17 @@ from inspect import getmembers
 from itertools import chain
 from typing import get_type_hints
 
-from solala.control.modes_and_policies import ControlMode
+from solala.control.consumer_register import ConsumerRegister
 from solala.control.power_consumer_manager import PowerConsumerManager
+from solala.control.power_register import PowerRegister
+from solala.control.price_register import PriceRegister
 from solala.delegates.power_consumer.consumer_status import ConsumerStatus
 from solala.delegates.power_controller.power_controller import PowerController
 from solala.delegates.power_controller.power_status import PowerStatus
 from solala.delegates.power_pricer.price import Price
-from solala.register import (
-    CallRegister, ReadOnlyRegister, Register, RegisterType, RegisterValue, RegisterValueUnavailable, check_type,
-)
-from solala.register_bank import RegisterBank
+from solala.registers.register import Register
+from solala.registers.register_bank import RegisterBank
+from solala.registers.types import RegisterType, check_type
 
 
 class RegisterManager:
@@ -23,7 +24,7 @@ class RegisterManager:
 
     def __init__(
             self,
-            control_mode: ControlMode,
+            control_registers: RegisterBank,
             get_power_status: Callable[[], Awaitable[PowerStatus]],
             get_price_now: Callable[[], Awaitable[Price]],
     ) -> None:
@@ -36,11 +37,11 @@ class RegisterManager:
         definitions appear after the managers publish them.
 
         Args:
-            control_mode: source for control mode registers
+            control_registers: The bank of writable control settings.
             get_power_status: source for power status registers
             get_price_now: source for price registers
         """
-        self._control_mode = control_mode
+        self._control_registers = control_registers
         self._get_power_status = get_power_status
         self._get_price_now = get_price_now
         self._power_controller_registers: dict[str, Register] = {}
@@ -57,6 +58,7 @@ class RegisterManager:
         if bank is None or consumer_banks != self._consumer_banks:
             bank = RegisterBank(
                 chain(
+                    self._control_registers.items(),
                     self._get_status_registers(),
                     self._power_controller_registers.items(),
                     self._get_power_consumer_registers(consumer_banks),
@@ -90,30 +92,12 @@ class RegisterManager:
 
     def _get_status_registers(self) -> Iterator[tuple[str, Register]]:
         """
-        Yield registers for control modes, parameters, and live status.
+        Yield registers for live status.
 
-        Battery and inverter controls use `status/battery/{field}` and
-        `status/inverter/{field}`. Control parameters use
-        `status/parameter/{field}`. Power controller and current price fields
+        Power controller and current price fields
         share `status/power/{field}`. Consumer status fields and properties
         use `status/power/consumer/{consumer_name}/{field}`.
         """
-        yield 'status/battery/mode', CallRegister(lambda: self._control_mode.battery_mode.name)
-        yield 'status/battery/policy', CallRegister(lambda: self._control_mode.battery_policy.name)
-        yield 'status/inverter/mode', CallRegister(lambda: self._control_mode.inverter_mode.name)
-        yield 'status/inverter/policy', CallRegister(lambda: self._control_mode.inverter_policy.name)
-
-        yield 'status/parameter/fixed_limit_pct', \
-            CallRegister(lambda: self._control_mode.fixed_limit_pct)
-        yield 'status/parameter/start_charge_price_threshold', \
-            CallRegister(lambda: self._control_mode.start_charge_price_threshold)
-        yield 'status/parameter/stop_charge_price_threshold', \
-            CallRegister(lambda: self._control_mode.stop_charge_price_threshold)
-        yield 'status/parameter/enable_export_price_threshold', \
-            CallRegister(lambda: self._control_mode.enable_export_price_threshold)
-        yield 'status/parameter/disable_export_price_threshold', \
-            CallRegister(lambda: self._control_mode.disable_export_price_threshold)
-
         # Power controller fields use status/power/{field}.
         for field in fields(PowerStatus):
             reg_type = check_type(field.type)
@@ -151,62 +135,6 @@ class RegisterManager:
             if registers is not None:
                 for register_name, register in registers.items():
                     yield f'consumer/{consumer_name}/{register_name}', register
-
-
-class PowerRegister(ReadOnlyRegister):
-    """
-    Expose a power status field as a read-only register.
-    """
-
-    def __init__(
-            self,
-            get_power_status: Callable[[], Awaitable[PowerStatus]],
-            field_name: str,
-            register_type: RegisterType,
-    ) -> None:
-        self._field_name = field_name
-        self._get_power_status = get_power_status
-        super().__init__(register_type)
-
-    async def _get(self) -> RegisterValue:
-        return getattr(await self._get_power_status(), self._field_name)
-
-
-class PriceRegister(ReadOnlyRegister):
-    """
-    Expose a current electricity price field as a read-only register.
-    """
-
-    def __init__(
-            self,
-            get_price_now: Callable[[], Awaitable[Price]],
-            field_name: str,
-            register_type: RegisterType,
-    ) -> None:
-        self._field_name = field_name
-        self._get_price_now = get_price_now
-        super().__init__(register_type)
-
-    async def _get(self) -> RegisterValue:
-        return getattr(await self._get_price_now(), self._field_name)
-
-
-class ConsumerRegister(ReadOnlyRegister):
-    """
-    Expose a consumer status field as a read-only register.
-    """
-
-    def __init__(self, consumer: PowerConsumerManager, field_name: str, register_type: RegisterType) -> None:
-        self._field_name = field_name
-        self._consumer = consumer
-        super().__init__(register_type)
-
-    async def _get(self) -> RegisterValue:
-        status: ConsumerStatus | None = self._consumer.try_get_status()
-        if status is None:
-            raise RegisterValueUnavailable('consumer status is unavailable')
-        else:
-            return getattr(status, self._field_name)
 
 
 def _get_dataclass_properties(cls: type) -> Iterator[tuple[str, object]]:

@@ -6,8 +6,8 @@ from unittest.mock import AsyncMock, patch
 from solala.control import control_loop
 from solala.delegates.power_consumer.dummy_power_consumer.dummy_power_consumer import DummyPowerConsumer
 from solala.delegates.power_consumer.tuya_cloud_power_consumer.tuya_cloud_power_consumer import TuyaCloudPowerConsumer
-from solala.register import ReadOnlyError
-from solala.register_bank import EMPTY_REGISTER_BANK
+from solala.registers.errors import ReadOnlyError
+from solala.registers.register_bank import EMPTY_REGISTER_BANK
 from solala.settings import (
     DummyConsumerConnection, MatterConnection, TeslaWallConnectorConnection, TuyaCloudConnection, TuyaLocalConnection,
 )
@@ -24,7 +24,7 @@ class PowerConsumerContractTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(consumer.can_switch)
         self.assertTrue(bank['switch'].writable)
         self.assertTrue(await bank['switch'].get())
-        await bank['switch'].set(False)
+        await bank['switch'].as_writable().set(False)
         self.assertFalse(await consumer.get_switch())
         self.assertFalse((await consumer.get_status()).on)
         self.assertEqual((await consumer.get_status()).power, 0)
@@ -40,14 +40,14 @@ class PowerConsumerContractTestCase(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ReadOnlyError):
             await consumer.set_switch(False)
         with self.assertRaises(ReadOnlyError):
-            await bank['switch'].set(False)
+            bank['switch'].as_writable()
         self.assertTrue(await consumer.get_switch())
 
     async def test_switch_register_rejects_non_boolean(self) -> None:
         consumer = DummyPowerConsumer()
         bank = await consumer.get_registers()
         with self.assertRaises(TypeError):
-            await bank['switch'].set(1)
+            await bank['switch'].as_writable().set(1)
 
     async def test_dummy_energy_and_uptime(self) -> None:
         clock = [0.0]

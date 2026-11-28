@@ -4,7 +4,7 @@ import selectors
 from datetime import datetime
 
 from solala.utils.local_config_help import config
-from solala.control.modes_and_policies import BatteryMode, BatteryPolicy, InverterMode, InverterPolicy
+from solala.control.control_mode import BatteryMode, BatteryPolicy, InverterMode, InverterPolicy
 from solala.database.measurement import Measurement
 from solala.database.solala_database import SolalaDatabase
 from solala.database.solala_database_connections import SolalaDatabaseConnections

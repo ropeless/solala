@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from solala.constants import DEFAULT_INVERTER_LIMIT, DEFAULT_INVERTER_EFFICIENCY, DEFAULT_PANEL_TEMPERATURE_COEFFICIENT, \
     DEFAULT_DB_HOST, DEFAULT_DB_PORT, DEFAULT_DB_NAME
-from solala.control.modes_and_policies import BatteryMode, InverterMode, InverterPolicy, BatteryPolicy
+from solala.control.control_mode import BatteryMode, InverterMode, InverterPolicy, BatteryPolicy
 from solala.delegates.solar_forecaster.dummy_solar_forecaster import dummy_solar_forecaster
 from solala.delegates.power_consumer.dummy_power_consumer import dummy_power_consumer
 from solala.delegates.power_pricer.dummy_power_pricer import dummy_power_pricer
@@ -146,7 +146,7 @@ class ModbusControllerConnection(BaseModel):
         slave_device_id: Modbus device identifier for the slave inverter.
         power_control_slaves: Whether to apply inverter power curtailment to
             slave inverters as well as the master.
-        default_MinRsvPct: Default minimum battery reserve percentage.
+        default_MinRsvPct: Default minimum battery reserve from 0 to 100 percent.
         default_WMaxLimPct_RvrtTms: Default inverter control reversion time in seconds.
     """
     TYPE: ClassVar[Literal['modbus']] = 'modbus'
@@ -157,8 +157,15 @@ class ModbusControllerConnection(BaseModel):
     meter_device_id: int = 200
     slave_device_id: int = 1
     power_control_slaves: bool = False
-    default_MinRsvPct: float = 7
+    default_MinRsvPct: float = Field(default=7.0, ge=0, le=100, allow_inf_nan=False)
     default_WMaxLimPct_RvrtTms: int = 11
+
+    @field_validator('default_MinRsvPct', mode='before')
+    @classmethod
+    def _reject_boolean_reserve(cls, value: object) -> object:
+        if isinstance(value, bool):
+            raise ValueError('Battery reserve must be a numeric percentage')
+        return value
 
 
 class AmberPricerConnection(BaseModel):

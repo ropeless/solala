@@ -5,6 +5,7 @@ from solala.delegates.power_controller.modbus_power_controller.modbus_register_a
     RegisterContext,
     scaled_uint16,
 )
+from solala.registers.register_constraint import NON_NEGATIVE_NUMBER
 
 
 class TestRegisterAccessScaled(unittest.TestCase):
@@ -22,7 +23,7 @@ class TestRegisterAccessScaled(unittest.TestCase):
             modbus_model=1,
             address_offset=0,
         )
-        self.register = scaled_uint16(addr=10, scale_addr=11, writable=True)
+        self.register = scaled_uint16(addr=10, scale_addr=11, writable=(NON_NEGATIVE_NUMBER,))
 
     def test_set_integer_with_positive_scale(self) -> None:
         self.register.set(self.context, 1200)

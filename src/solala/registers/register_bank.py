@@ -2,7 +2,8 @@ import re
 from collections.abc import Iterable, Iterator, Mapping
 from types import MappingProxyType
 
-from solala.register import Register, RegisterValue, ConstantRegister
+from solala.registers.register import Register, ConstantRegister
+from solala.registers.types import RegisterValue
 
 
 MATCH_ALL: re.Pattern[str] = re.compile('.*')  # regular expression to match anything

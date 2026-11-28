@@ -15,8 +15,10 @@ from pymodbus.client import ModbusTcpClient
 from solala.constants import Constants, GUI_TIMESTAMP_FORMAT
 from solala.control.control_health import ControlHealth, HealthIssue, Severity
 from solala.control.control_loop_error import ControlLoopError
+from solala.control.control_register import build_control_registers
+from solala.control.control_settings import ControlSettings, ControlUpdate
 from solala.control.loop_listener import LoopListener
-from solala.control.modes_and_policies import BatteryMode, InverterMode, BatteryPolicy, InverterPolicy, ControlMode
+from solala.control.control_mode import BatteryMode, InverterMode, BatteryPolicy, InverterPolicy, ControlMode
 from solala.control.power_consumer_manager import ConsumerReadOperation, PowerConsumerManager
 from solala.control.register_manager import RegisterManager
 from solala.control.resolve_addresses import ResolvedAddress, resolve_addresses
@@ -43,7 +45,7 @@ from solala.delegates.solar_forecaster.solar_forecast import SolarForecast
 from solala.delegates.solar_forecaster.solar_forecaster import SolarForecaster, DailySolarForecast
 from solala.delegates.solar_forecaster.weather_code import WeatherCode
 from solala.logger import LOGGER
-from solala.register_bank import RegisterBank, EMPTY_REGISTER_BANK
+from solala.registers.register_bank import RegisterBank, EMPTY_REGISTER_BANK
 from solala.settings import Settings, AmberPricerConnection, ModbusControllerConnection, TeslaWallConnectorConnection, \
     ControllerConnection, PricerConnection, ConsumerConnection, DummyControllerConnection, DummyPricerConnection, \
     DummyConsumerConnection, ForecasterConnection, OpenMeteoConnection, DummySolarForecasterConnection, \
@@ -265,19 +267,6 @@ class _ConnectionsState:
 
 
 @dataclass
-class _ControlSettingsState:
-    """
-    Group control settings under the control lock.
-
-    Own desired control modes and previous applied control state.
-    """
-    lock: OrderedAsyncRLock = field(default_factory=lambda: OrderedAsyncRLock(20))
-
-    control_mode: ControlMode = field(default_factory=ControlMode)
-    prev_state: _PrevControl = field(default_factory=_PrevControl)
-
-
-@dataclass
 class _CacheState:
     """
     Group cached readings under the cache lock.
@@ -315,7 +304,8 @@ class _ControlState:
     """
     connections: _ConnectionsState = field(default_factory=_ConnectionsState)
     database_lifecycle_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
-    control: _ControlSettingsState = field(default_factory=_ControlSettingsState)
+    control: ControlSettings = field(init=False)
+    prev_control: _PrevControl = field(default_factory=_PrevControl)
     cache: _CacheState = field(default_factory=_CacheState)
     settings_persistence: _SettingsPersistenceState = field(default_factory=_SettingsPersistenceState)
     health: ControlHealth = field(default_factory=lambda: ControlHealth(log_event=_log_health_event))
@@ -331,17 +321,20 @@ class _ControlState:
     iteration_start: datetime = field(default_factory=now)  # used for control-loop scheduling
     last_control_step: datetime = field(default_factory=now)  # last completed control-step attempt
 
+    def __post_init__(self) -> None:
+        self.control = ControlSettings(
+            persist_change=lambda: _persist_settings_change(self),
+            on_update=lambda mode: log_info(f'Control: {json.dumps(mode.to_json())}'),
+            changed=self.control_changed,
+        )
+
     async def reset_controller(self, controller: PowerController | None, settings: ControllerConnection | None) -> None:
         assert (controller is None) == (settings is None)
         self.connections.controller = controller
         self.connections.controller_settings = settings
 
         # Replacement hardware has unknown modes; previous policies no longer apply.
-        async with _control_settings_state():
-            self.control.control_mode.battery_mode = BatteryMode.UNKNOWN
-            self.control.control_mode.inverter_mode = InverterMode.UNKNOWN
-            self.control.control_mode.battery_policy = BatteryPolicy.MANUAL
-            self.control.control_mode.inverter_policy = InverterPolicy.MANUAL
+        await self.control.reset_for_controller_change()
 
         # Invalidate cached status
         async with _cache_state():
@@ -476,15 +469,6 @@ async def _connections_state() -> AsyncIterator[_ConnectionsState]:
 
 
 @asynccontextmanager
-async def _control_settings_state() -> AsyncIterator[_ControlSettingsState]:
-    """
-    Get exclusive access to the control settings state.
-    """
-    async with _CONTROL_STATE.control.lock:
-        yield _CONTROL_STATE.control
-
-
-@asynccontextmanager
 async def _cache_state() -> AsyncIterator[_CacheState]:
     """
     Get exclusive access to the cache state.
@@ -600,7 +584,7 @@ async def configure_from_settings(settings: Settings) -> None:
         await connect_database(settings.database)
 
     # Initialise control modes
-    await set_control(
+    await get_control_settings().restore(ControlUpdate(
         battery_mode=settings.battery_mode,
         inverter_mode=settings.inverter_mode,
         battery_policy=settings.battery_policy,
@@ -610,7 +594,7 @@ async def configure_from_settings(settings: Settings) -> None:
         enable_export_price_threshold=settings.enable_export_price_threshold,
         start_charge_price_threshold=settings.start_charge_price_threshold,
         stop_charge_price_threshold=settings.stop_charge_price_threshold,
-    )
+    ))
 
 
 async def get_settings() -> Settings:
@@ -621,8 +605,7 @@ async def get_settings() -> Settings:
         The current settings.
     """
     async with _connections_state():
-        async with _control_settings_state():
-            return _get_settings(_CONTROL_STATE)
+        return await _get_settings(_CONTROL_STATE)
 
 
 async def add_control_loop_listener(listener: LoopListener) -> None:
@@ -683,12 +666,18 @@ async def remove_database_loop_listener(listener: LoopListener) -> None:
         pass
 
 
+def get_control_settings() -> ControlSettings:
+    """
+    Return the service that accepts control updates for the running loop.
+    """
+    return _CONTROL_STATE.control
+
+
 async def get_control_mode() -> ControlMode:
     """
     Get what the control loop is aiming to do for the user.
     """
-    async with _control_settings_state() as state:
-        return state.control_mode.copy()
+    return await get_control_settings().status_snapshot()
 
 
 async def get_prev_control_mode() -> ControlMode:
@@ -698,8 +687,7 @@ async def get_prev_control_mode() -> ControlMode:
     This is not a verified hardware state. Inverter DISABLE, FIXED_LIMIT and ZERO_EXPORT
     commands are retried every iteration, even when a command fails.
     """
-    async with _control_settings_state() as state:
-        return state.prev_state.control_mode.copy()
+    return _CONTROL_STATE.prev_control.control_mode.copy()
 
 
 async def get_power_status() -> PowerStatus:
@@ -1047,95 +1035,6 @@ async def solala_database_measurements(day: date) -> Sequence[Measurement]:
         return []
 
 
-async def set_control(
-        *,
-        battery_mode: BatteryMode | None = None,
-        inverter_mode: InverterMode | None = None,
-        battery_policy: BatteryPolicy | None = None,
-        inverter_policy: InverterPolicy | None = None,
-        # mode and policy parameters
-        fixed_limit_pct: float | None = None,
-        disable_export_price_threshold: float | None = None,
-        enable_export_price_threshold: float | None = None,
-        start_charge_price_threshold: float | None = None,
-        stop_charge_price_threshold: float | None = None,
-) -> None:
-    """
-    Set the control loop modes, policies, and policy parameters.
-
-    Parameters left as None retain their current values.
-    Export and charge thresholds must each be strictly ordered to provide hysteresis.
-
-    Args:
-        battery_mode: Requested battery operating mode.
-        inverter_mode: Requested inverter operating mode.
-        battery_policy: Policy controlling automatic battery mode selection.
-        inverter_policy: Policy controlling automatic inverter mode selection.
-        fixed_limit_pct: Fixed inverter output limit as a percentage of rated power, from 0 to 100.
-        disable_export_price_threshold: Feed-in price below which export is disabled.
-        enable_export_price_threshold: Feed-in price above which export is enabled.
-        start_charge_price_threshold: Buy price below which forced charging starts.
-        stop_charge_price_threshold: Buy price above which forced charging stops.
-
-    Raises:
-        ControlLoopError: If the fixed limit is invalid or price thresholds are non-finite or not strictly ordered.
-    """
-    if fixed_limit_pct is not None and (
-            not math.isfinite(fixed_limit_pct) or not 0 <= fixed_limit_pct <= 100
-    ):
-        raise ControlLoopError('fixed inverter limit must be a finite percentage from 0 to 100')
-
-    for name, threshold in (
-            ('disable_export_price_threshold', disable_export_price_threshold),
-            ('enable_export_price_threshold', enable_export_price_threshold),
-            ('start_charge_price_threshold', start_charge_price_threshold),
-            ('stop_charge_price_threshold', stop_charge_price_threshold),
-    ):
-        if threshold is not None and not math.isfinite(threshold):
-            raise ControlLoopError(f'{name} must be finite')
-
-    async with _persist_settings_change():
-        async with _control_settings_state() as state:
-            control_mode = state.control_mode
-
-            if disable_export_price_threshold is None:
-                disable_export_price_threshold = control_mode.disable_export_price_threshold
-            if enable_export_price_threshold is None:
-                enable_export_price_threshold = control_mode.enable_export_price_threshold
-            if start_charge_price_threshold is None:
-                start_charge_price_threshold = control_mode.start_charge_price_threshold
-            if stop_charge_price_threshold is None:
-                stop_charge_price_threshold = control_mode.stop_charge_price_threshold
-
-            if disable_export_price_threshold >= enable_export_price_threshold:
-                raise ControlLoopError('export price threshold: disable must be less than enable')
-            if start_charge_price_threshold >= stop_charge_price_threshold:
-                raise ControlLoopError('charge price threshold: start must be less than stop')
-
-            if battery_mode is not None:
-                control_mode.battery_mode = battery_mode
-            if inverter_mode is not None:
-                control_mode.inverter_mode = inverter_mode
-            if battery_policy is not None:
-                control_mode.battery_policy = battery_policy
-            if inverter_policy is not None:
-                control_mode.inverter_policy = inverter_policy
-            if fixed_limit_pct is not None:
-                control_mode.fixed_limit_pct = fixed_limit_pct
-
-            control_mode.disable_export_price_threshold = disable_export_price_threshold
-            control_mode.enable_export_price_threshold = enable_export_price_threshold
-            control_mode.start_charge_price_threshold = start_charge_price_threshold
-            control_mode.stop_charge_price_threshold = stop_charge_price_threshold
-
-            control_json = control_mode.to_json()
-
-        # Wake the loop promptly; the next step will copy the settings.
-        _CONTROL_STATE.control_changed.set()
-
-    log_info(f'Control: {json.dumps(control_json)}')
-
-
 # =============================================================================
 #  Connection management for power control and price
 # =============================================================================
@@ -1368,10 +1267,9 @@ async def connect_consumer(name: str, consumer_connection: ConsumerConnection) -
                 settings_path = state.settings_persistence.path
                 settings: Settings | None = None
                 if settings_path is not None:
-                    async with _control_settings_state():
-                        consumer_settings = connections.consumers_settings | {name: consumer_connection}
-                        proposed = _get_settings(state).model_copy(update={'consumers': consumer_settings})
-                        settings = proposed.model_copy(deep=True)
+                    consumer_settings = connections.consumers_settings | {name: consumer_connection}
+                    proposed = (await _get_settings(state)).model_copy(update={'consumers': consumer_settings})
+                    settings = proposed.model_copy(deep=True)
 
                 # Once started, the manager owns the worker and delegate.
                 new_manager = PowerConsumerManager(consumer, on_read_complete=partial(state.report_consumer_read, name))
@@ -1970,24 +1868,21 @@ async def _control_step(state: _ControlState) -> None:
     Each step uses one snapshot of control settings. Changes made during the
     step are handled on a subsequent iteration.
     """
-    async with _control_settings_state() as control_state:
-        # Acknowledge changes at the start of every step, even without a
-        # connected controller. Later changes will signal the next step.
-        state.control_changed.clear()
-        prev_state = control_state.prev_state
-        controller = _check_power_controller(state, prev_state)
-        if controller is None:
-            return
-        requested_mode = control_state.control_mode.copy()
-        original_mode = requested_mode.copy()
-        # Preserve the effective mode within a policy's hysteresis band.
-        # A policy change starts from the newly requested mode instead.
-        if requested_mode.battery_policy == prev_state.control_mode.battery_policy:
-            if requested_mode.battery_policy != BatteryPolicy.MANUAL:
-                requested_mode.battery_mode = prev_state.control_mode.battery_mode
-        if requested_mode.inverter_policy == prev_state.control_mode.inverter_policy:
-            if requested_mode.inverter_policy != InverterPolicy.MANUAL:
-                requested_mode.inverter_mode = prev_state.control_mode.inverter_mode
+    step = await state.control.take_for_step()
+    prev_state = state.prev_control
+    controller = _check_power_controller(state, prev_state)
+    if controller is None:
+        return
+    requested_mode = step.mode
+    original_mode = requested_mode.copy()
+    # Preserve the effective mode within a policy's hysteresis band.
+    # A policy change starts from the newly requested mode instead.
+    if (requested_mode.battery_policy is not BatteryPolicy.MANUAL
+            and requested_mode.battery_policy == prev_state.control_mode.battery_policy):
+        requested_mode.battery_mode = prev_state.control_mode.battery_mode
+    if (requested_mode.inverter_policy is not InverterPolicy.MANUAL
+            and requested_mode.inverter_policy == prev_state.control_mode.inverter_policy):
+        requested_mode.inverter_mode = prev_state.control_mode.inverter_mode
     # Control step operates within locked connections so `pricer` is stable
     pricer_available: bool = state.connections.pricer is not None
 
@@ -2036,17 +1931,10 @@ async def _control_step(state: _ControlState) -> None:
     if inverter_one_shot_failed:
         requested_mode.inverter_mode = InverterMode.UNKNOWN
 
-    async with _control_settings_state() as control_state:
-        # Publish UNKNOWN only if no newer user request arrived during I/O.
-        if (prev_state.failed_battery_mode is not None
-                and control_state.control_mode.battery_mode == original_mode.battery_mode
-                and control_state.control_mode.battery_policy == original_mode.battery_policy):
-            control_state.control_mode.battery_mode = BatteryMode.UNKNOWN
-        if (inverter_one_shot_failed
-                and control_state.control_mode.inverter_mode == original_mode.inverter_mode
-                and control_state.control_mode.inverter_policy == original_mode.inverter_policy):
-            control_state.control_mode.inverter_mode = InverterMode.UNKNOWN
-        prev_state.control_mode = requested_mode
+    await state.control.report_failed_modes(
+        step, battery=prev_state.failed_battery_mode is not None, inverter=inverter_one_shot_failed,
+    )
+    prev_state.control_mode = requested_mode
 
 
 def _check_power_controller(state: _ControlState, prev_state: _PrevControl) -> PowerController | None:
@@ -2475,11 +2363,11 @@ async def _update_listener(listener: LoopListener) -> None:
         LOGGER.exception('Loop listener %s refresh failed', type(listener).__name__)
 
 
-def _get_settings(state: _ControlState) -> Settings:
+async def _get_settings(state: _ControlState) -> Settings:
     """
     Build settings from the current control state.
 
-    The caller must hold the connections and control-settings locks.
+    The caller must hold the connections lock.
 
     Args:
         state: Current control state.
@@ -2487,7 +2375,7 @@ def _get_settings(state: _ControlState) -> Settings:
     Returns:
         Settings representing the current connections and control configuration.
     """
-    control_mode = state.control.control_mode
+    control_mode = await state.control.status_snapshot()
     return Settings(
         controller=state.connections.controller_settings,
         pricer=state.connections.pricer_settings,
@@ -2567,25 +2455,25 @@ async def _prepare_shutdown_settings_save(
     persistence = state.settings_persistence
     path = persistence.path
     if path is not None and state.connections.closing_consumers:
-        async with _control_settings_state():
-            settings = _get_settings(state).model_copy(deep=True)
+        settings = (await _get_settings(state)).model_copy(deep=True)
         _queue_settings_write(persistence, path, settings, connections_released)
     persistence.path = None
     return persistence.last_save
 
 
 @asynccontextmanager
-async def _persist_settings_change() -> AsyncIterator[_ConnectionsState]:
+async def _persist_settings_change(state: _ControlState | None = None) -> AsyncIterator[_ConnectionsState]:
     """
     Hold the connections lock for a change and snapshot, then write separately.
 
     Queue the snapshot before releasing the lock so writes stay ordered with
     consumer registration and the final shutdown save.
     """
-    state = _CONTROL_STATE
+    if state is None:
+        state = _CONTROL_STATE
     connections_released = asyncio.Event()
-    async with _connections_state() as connections:
-        yield connections
+    async with state.connections.lock:
+        yield state.connections
         save = await _queue_current_settings_write(state, connections_released)
 
     connections_released.set()
@@ -2603,8 +2491,7 @@ async def _queue_current_settings_write(
     path = persistence.path
     if path is None:
         return None
-    async with _control_settings_state():
-        settings = _get_settings(state).model_copy(deep=True)
+    settings = (await _get_settings(state)).model_copy(deep=True)
     return _queue_settings_write(persistence, path, settings, connections_released)
 
 
@@ -2651,4 +2538,4 @@ def _load_settings(settings_path: Path) -> Settings | None:
 
 # Initialise global state after the cache delegates have been defined.
 _CONTROL_STATE: _ControlState = _ControlState()
-_REGISTERS = RegisterManager(_CONTROL_STATE.control.control_mode, get_power_status, get_price_now)
+_REGISTERS = RegisterManager(build_control_registers(_CONTROL_STATE.control), get_power_status, get_price_now)

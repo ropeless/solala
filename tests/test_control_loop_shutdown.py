@@ -12,6 +12,7 @@ from solala.delegates.power_consumer.dummy_power_consumer.dummy_power_consumer i
 from solala.delegates.power_controller.dummy_power_controller.dummy_power_controller import DummyPowerController
 from solala.delegates.power_pricer.dummy_power_pricer.dummy_power_pricer import DummyPowerPricer
 from solala.delegates.solar_forecaster.dummy_solar_forecaster.dummy_solar_forecaster import DummySolarForecaster
+from solala.registers.register_bank import EMPTY_REGISTER_BANK
 from solala.settings import (
     ConsumerConnection, DatabaseConnection, DummyConsumerConnection, DummyControllerConnection,
     DummyPricerConnection, DummySolarForecasterConnection, Settings,
@@ -88,7 +89,7 @@ class ControlLoopShutdownTestCase(unittest.IsolatedAsyncioTestCase):
         )
         state = control_loop._ControlState()
         registers = control_loop.RegisterManager(
-            state.control.control_mode, control_loop.get_power_status, control_loop.get_price_now
+            EMPTY_REGISTER_BANK, control_loop.get_power_status, control_loop.get_price_now,
         )
         runs: list[dict[str, PowerConsumerManager]] = []
         saved_settings: list[bytes] = []

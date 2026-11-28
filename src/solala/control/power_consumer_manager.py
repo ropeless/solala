@@ -7,7 +7,7 @@ from typing import Literal
 from solala.constants import Constants
 from solala.delegates.power_consumer.consumer_status import ConsumerStatus
 from solala.delegates.power_consumer.power_consumer import PowerConsumer
-from solala.register_bank import RegisterBank
+from solala.registers.register_bank import RegisterBank
 from solala.utils.json_extras import JSONDict
 
 

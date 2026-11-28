@@ -3,9 +3,9 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 from solala.control.power_consumer_manager import PowerConsumerManager
-from solala.control.register_manager import ConsumerRegister
+from solala.control.consumer_register import ConsumerRegister
 from solala.delegates.power_consumer.dummy_power_consumer.dummy_power_consumer import DummyPowerConsumer
-from solala.register_bank import RegisterBank
+from solala.registers.register_bank import RegisterBank
 from solala.server.page_updaters import RegistersUpdater
 from solala.server.register_filter import compile_register_filter
 

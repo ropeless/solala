@@ -1,9 +1,9 @@
 from enum import auto
 from time import monotonic
 
-from solala.delegates.power_consumer.power_consumer import PowerConsumer, ConsumerStatus, SwitchRegister
-from solala.register import CallRegister
-from solala.register_bank import RegisterBank
+from solala.delegates.power_consumer.power_consumer import PowerConsumer, ConsumerStatus
+from solala.registers.register import CallRegister
+from solala.registers.register_bank import RegisterBank
 from solala.utils.dummy_failure import DummyFailure, FailureLocation as BaseFailureLocation, maybe_inject_failure, \
     async_maybe_inject_failure, get_dummy_failure_info
 from solala.utils.json_extras import JSONDict
@@ -89,7 +89,7 @@ class DummyPowerConsumer(PowerConsumer):
             'current': CallRegister(lambda: self.current, float),
             'energy': CallRegister(lambda: self.energy, float),
             'uptime': CallRegister(lambda: self.uptime, float),
-            'switch': SwitchRegister(self),
+            'switch': self._switch_register(),
         })
 
     @property

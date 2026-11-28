@@ -7,7 +7,7 @@ from solala.control.control_health import Severity
 from solala.control.control_loop_error import ControlLoopError
 from solala.control.power_consumer_manager import PowerConsumerManager
 from solala.delegates.power_consumer.consumer_status import ConsumerStatus
-from solala.register_bank import RegisterBank
+from solala.registers.register_bank import EMPTY_REGISTER_BANK, RegisterBank
 from solala.settings import DummyConsumerConnection
 
 
@@ -98,7 +98,7 @@ class ConsumerStatusIsolationTestCase(unittest.IsolatedAsyncioTestCase):
         old = PowerConsumerManager(old_delegate)
         new = PowerConsumerManager(new_delegate)
         registers = control_loop.RegisterManager(
-            self.state.control.control_mode, control_loop.get_power_status, control_loop.get_price_now,
+            EMPTY_REGISTER_BANK, control_loop.get_power_status, control_loop.get_price_now,
         )
         try:
             registers.update_consumers({'meter': old})

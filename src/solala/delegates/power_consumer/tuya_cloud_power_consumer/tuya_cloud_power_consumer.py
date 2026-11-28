@@ -6,15 +6,30 @@ from threading import Event, Lock
 
 from tuya_connector import TuyaOpenAPI
 
-from solala.delegates.power_consumer.power_consumer import PowerConsumer, ConsumerStatus, SwitchRegister
+from solala.delegates.power_consumer.power_consumer import PowerConsumer, ConsumerStatus
 from solala.logger import LOGGER
-from solala.register import RegisterType, check_type, AsyncCallRegister, check_value, RegisterValue, Register
-from solala.register_bank import RegisterBank
+from solala.registers.register import CallRegister, Register
+from solala.registers.register_bank import RegisterBank
+from solala.registers.types import RegisterType, RegisterValue, check_value, resolve_register_type
 from solala.utils.json_extras import JSONDict
 from solala.utils.micro_cache import AsyncMicroCache
 from solala.utils.type_extras import check_num, check_bool, check_non_negative
 
 API_ENDPOINT = "https://openapi.tuyaeu.com"
+
+# Tuya's standard socket status set and smart metering socket profile.
+_REGISTER_TYPES: dict[str, RegisterType] = {
+    'switch_1': bool,
+    'countdown_1': int,
+    'add_ele': int,
+    'cur_current': int,
+    'cur_power': int,
+    'cur_voltage': int,
+    'child_lock': bool,
+    'relay_status': str,
+    'light_mode': str,
+    'switch_backlight': bool,
+}
 
 
 class TuyaCloudPowerConsumer(PowerConsumer):
@@ -133,8 +148,8 @@ class TuyaCloudPowerConsumer(PowerConsumer):
                 if reg_bank is None:
                     registers: dict[str, Register] = {}
                     async for key, reg_type in self._get_register_keys():
-                        registers[key] = AsyncCallRegister(partial(self._get_register_value, key), reg_type)
-                    registers['switch_1'] = SwitchRegister(self)
+                        registers[key] = CallRegister(partial(self._get_register_value, key), reg_type)
+                    registers['switch_1'] = self._switch_register()
                     reg_bank = RegisterBank(registers)
                     self._register_bank = reg_bank
         return reg_bank
@@ -221,7 +236,8 @@ class TuyaCloudPowerConsumer(PowerConsumer):
         device_status: JSONDict = await self._cache()
         for key, value in device_status.items():
             try:
-                reg_type: RegisterType = check_type(type(value))
+                sample = check_value(value)
+                reg_type = resolve_register_type(key, sample, _REGISTER_TYPES)
             except TypeError:
                 continue
             yield key, reg_type

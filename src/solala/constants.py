@@ -10,8 +10,8 @@ from solala.utils.json_extras import JSONDict, to_json
 DEFAULT_FIXED_LIMIT_PCT: float = 10.0  # cap inverter output at 10% of rated power
 DEFAULT_DISABLE_FEED_IN_PRICE_THRESHOLD: float = -0.1  # disable export below this price
 DEFAULT_ENABLE_FEED_IN_PRICE_THRESHOLD: float = 0.0  # re-enable export above this price
-DEFAULT_START_CHARGE_PRICE_THRESHOLD: float = 10  # start force charging below this price
-DEFAULT_STOP_CHARGE_PRICE_THRESHOLD: float = 11  # stop force charging above this price
+DEFAULT_START_CHARGE_PRICE_THRESHOLD: float = 10.0  # start force charging below this price
+DEFAULT_STOP_CHARGE_PRICE_THRESHOLD: float = 11.0  # stop force charging above this price
 
 DEFAULT_INVERTER_EFFICIENCY: float = 0.96  # as a fraction (0 to 1)
 DEFAULT_INVERTER_LIMIT: float = float('inf')  # in Watts

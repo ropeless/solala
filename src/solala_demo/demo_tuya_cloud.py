@@ -3,7 +3,7 @@ from pprint import pprint
 
 from tuya_connector import TuyaOpenAPI
 
-from solala.register_bank import RegisterBank
+from solala.registers.register_bank import RegisterBank
 from solala.utils.local_config_help import config
 from solala.delegates.power_consumer.tuya_cloud_power_consumer.tuya_cloud_power_consumer import TuyaCloudPowerConsumer
 

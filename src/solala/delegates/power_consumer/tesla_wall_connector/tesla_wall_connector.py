@@ -8,8 +8,9 @@ import httpx
 from solala.delegates.power_consumer.power_consumer import PowerConsumer, ConsumerStatus
 from solala.logger import LOGGER
 from solala.utils.math_extra import safe_divide
-from solala.register import check_type, RegisterType, AsyncCallRegister, RegisterValue, check_value
-from solala.register_bank import RegisterBank
+from solala.registers.register import CallRegister
+from solala.registers.register_bank import RegisterBank
+from solala.registers.types import RegisterType, RegisterValue, check_value, register_type_from_sample
 from solala.utils.json_extras import JSONDict, json_dict
 from solala.utils.micro_cache import AsyncMicroCache
 from solala.utils.type_extras import check_num, check_bool, check_non_negative
@@ -82,11 +83,11 @@ class TeslaWallConnector(PowerConsumer):
                 reg_bank = self._register_bank
                 if reg_bank is None:
                     registers = {
-                        f'vital/{key}': AsyncCallRegister(partial(self._get_vital_register_value, key), reg_type)
+                        f'vital/{key}': CallRegister(partial(self._get_vital_register_value, key), reg_type)
                         async for key, reg_type in self._get_vital_register_keys()
                     }
                     registers.update({
-                        f'lifetime/{key}': AsyncCallRegister(partial(self._get_lifetime_register_value, key), reg_type)
+                        f'lifetime/{key}': CallRegister(partial(self._get_lifetime_register_value, key), reg_type)
                         async for key, reg_type in self._get_lifetime_register_keys()
                     })
                     reg_bank = RegisterBank(registers)
@@ -145,7 +146,7 @@ class TeslaWallConnector(PowerConsumer):
         device_status: JSONDict = await self._vitals_cache()
         for key, value in device_status.items():
             try:
-                reg_type: RegisterType = check_type(type(value))
+                reg_type: RegisterType = register_type_from_sample(value)
             except TypeError:
                 continue
             yield key, reg_type
@@ -174,7 +175,7 @@ class TeslaWallConnector(PowerConsumer):
         data: JSONDict = await self._lifetime_cache()
         for key, value in data.items():
             try:
-                reg_type: RegisterType = check_type(type(value))
+                reg_type: RegisterType = register_type_from_sample(value)
             except TypeError:
                 continue
             yield key, reg_type

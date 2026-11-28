@@ -18,10 +18,70 @@ used to implement them. The main components are:
   Connector, Tuya and Matter (via Matter Server) integrations, alongside dummy
   implementations for testing and demos.
 
-- **Register abstraction** (`src/solala/register.py`): Provides typed,
-  asynchronous access to named registers. The Modbus implementation maps
-  those names to device registers, allowing the higher-level code to work
+- **Register abstraction** (`src/solala/registers/`): Provides typed,
+  asynchronous access to named registers. `CallRegister` accepts synchronous
+  and asynchronous readers and requires an explicit register type.
+  `solala.registers.types` defines
+  `RegisterType`, `RegisterValue`, and their validation helpers. The Modbus
+  implementation maps those names to device registers, allowing higher-level code to work
   without hard-coding register addresses throughout the application.
+  Register lookups expose the read interface. Callers use `as_writable()` to
+  obtain the write interface. Consumer delegates can include a switch register
+  in their banks using `PowerConsumer._switch_register()`. The helper and the
+  Modbus register factory select writable variants based on the underlying
+  capabilities.
+  Ordinary writes and verified Modbus writes validate the requested value
+  against the declared register type before device I/O.
+  Writable registers accept `constraints` at construction and expose them
+  as a read-only tuple. An immutable
+  `solala.registers.register_constraint.RegisterConstraint` pairs a
+  user-facing description with a synchronous `accepts(value)` predicate.
+  A GUI can display the descriptions before accepting input. Both write
+  paths check the predicates in order after type validation and raise
+  `solala.registers.errors.RegisterConstraintError` with the rejected value
+  and the first failing constraint. Predicates check the requested value
+  without performing I/O.
+  The constraint module provides `POSITIVE_INTEGER`, `NON_NEGATIVE_INTEGER`,
+  `NON_NEGATIVE_NUMBER`, `PERCENTAGE`, and `SIGNED_PERCENTAGE`.
+  `NON_NEGATIVE_NUMBER` accepts finite integers and floats starting at zero.
+  The percentage ranges are 0 through 100 and -100 through 100, inclusive.
+  Standard constraints declare their supported register types. Construction
+  raises `TypeError` if a constraint is incompatible with the register type.
+  Numeric constraints support `int` and `float`, and string choices support
+  `str`. Custom constraints default to `ALL_REGISTER_TYPES` when
+  `supported_types` is omitted. An empty tuple supports no register types.
+  The integer constraints accept
+  whole-number floats such as `2.0` when the declared register type permits them.
+  The register's type check controls which value types may reach a constraint.
+  Boolean registers require `True` or `False`. Integer and float registers
+  reject booleans with `TypeError`, and boolean registers reject integer
+  values such as `0` and `1`. Float registers also accept integers.
+  Use `enum_ints(0, 1)` for plain integer
+  choices, `enum_ints_coded(choices)` for labelled integer codes, and
+  `enum_strings('auto', 'manual')` for case-sensitive string
+  choices. Descriptions are short statements of the rule and can be reused
+  in GUI labels and validation errors. Pass the desired rules to the writable register, for example
+  `constraints=(PERCENTAGE,)`.
+  Modbus register access definitions supply write constraints through the
+  keyword-only `writable` argument, for example
+  `scaled_uint16(addr, scale_addr, writable=(PERCENTAGE,))`.
+  Omitting the argument or passing an empty iterable defines read-only access.
+  Discovery creates writable registers only for definitions with constraints.
+  Application writes go through the writable register interface, which checks
+  the declared type and constraints. The low-level Modbus access methods
+  retain encoding checks and leave constraint evaluation to that interface.
+  SunSpec model 123 uses non-negative integer seconds for timers, a percentage
+  for `WMaxLimPct`, and integer choices for `Conn` and `WMaxLim_Ena`.
+  Model 124 uses finite non-negative numbers for `WchaMax`, `WchaGra`, and
+  `WdisChaGra`, a percentage for `MinRsvPct`, signed percentages for
+  `InWRte` and `OutWRte`, and integer choices for `StorCtl_Mod` and `ChaGriSet`.
+  Modbus settings and controller construction validate the default battery
+  reserve as a finite percentage from 0 to 100 before battery mode commands.
+  Settings reject boolean reserve values before numeric coercion.
+  The four integer-choice registers use module-level dictionaries that map
+  display labels to Modbus codes. `enum_ints_coded()` snapshots the labels and
+  codes at construction so the description and accepted values stay in sync
+  even if the original dictionary changes.
 
 - **Persistence** (`src/solala/database/`): Uses PostgreSQL via asynchronous
   Psycopg connections to store power measurements.
@@ -109,6 +169,12 @@ changes capture settings under the connections and control-settings locks and
 queue each snapshot before releasing the connections lock. A queued save waits
 for earlier saves and writes the file in a worker thread. Callers wait for their
 write attempts without holding either state lock.
+The control loop binds `ControlSettings` to this persistence context for its
+own state. `ControlSettings.update(ControlUpdate(...))` validates the merged
+settings before publishing them. Startup restores saved settings through the
+same validation and accepts saved `UNKNOWN` modes. The saved JSON format is
+unchanged. A failed mode can appear as `UNKNOWN` in a later snapshot, and
+reporting the failure alone does not queue a save.
 Successful replacement writes the replacement once. Explicit disconnect saves
 the disconnected configuration. If replacement register discovery fails after
 the old controller is detached, the recovery path also saves the disconnected
@@ -144,15 +210,48 @@ A separate database loop records measurements and notifies listeners that
 display historical data. The browser communicates with NiceGUI; it does not
 connect directly to the inverter or the database.
 
+The control loop takes a detached control-settings snapshot and acknowledges
+the pending wakeup together under the settings lock. It evaluates policies
+and issues hardware commands after releasing that lock. A later update leaves
+a wakeup pending for the next step. Battery and inverter requests have
+separate revisions so a late one-shot failure cannot hide a newer request.
+An explicit repeat of a failed mode counts as a new request.
+
 #### Register reads
 
 The GUI reads register values on demand for display. The control loop
 does not collect register history.
+The register manager composes status registers from
+`solala.control.power_register`, `solala.control.price_register`, and
+`solala.control.consumer_register`.
+The battery and inverter mode and policy registers and the numeric
+`status/parameter/...` registers are writable. The control loop gives the
+register manager a prebuilt bank bound to `ControlSettings`. The GUI and
+registers use the same mode request and update API. Mode writes accept case-sensitive enum
+names other than `UNKNOWN` and switch the corresponding policy to `MANUAL`
+in the same update. Policy and parameter writes update only the selected field.
+Price threshold writes must preserve the ordering of their pair. To update
+both thresholds together, submit one `ControlUpdate` with both values. A successful
+register write records a control request. The control loop applies and reports
+the hardware outcome separately.
 The Registers page explicitly requests consumer register discovery.
+The Matter and Tuya delegates prefer published types for fields in their
+lookup tables. Matter uses the cluster, attribute, and optional struct field
+IDs from the [Matter 1.4 data model](https://github.com/project-chip/connectedhomeip/tree/master/data_model/1.4/clusters).
+Tuya Cloud uses [status codes](https://developer.tuya.com/en/docs/iot/switch-socket-and-power-strip?id=K9gf7o5prgf7s),
+and Tuya LAN uses [smart metering socket DP IDs](https://developer.tuya.com/en/docs/iot/product-standard-function-introduction?id=K9tp15ceh63gr).
+The delegates use `resolve_register_type()` to keep a published type even
+when the discovery sample disagrees. Reading an incompatible scalar value
+through a callable register raises `TypeError`. Later compatible readings
+can succeed through the same register.
+These registers expose raw telemetry values. For fields without a known type,
+including Tesla's local telemetry, a numeric sample declares a float register
+that can read integers and floats without converting them.
 Register bank lookups use published definitions and reuse the combined bank
 until a delegate changes or publishes its definitions.
 When a consumer has no status reading available, its status registers raise
-`RegisterValueUnavailable`. The Registers page displays those names without
+`solala.registers.errors.RegisterValueUnavailable`. The Registers page displays
+those names without
 values or tracebacks. Consumer health reporting logs completed device
 failures and recoveries.
 

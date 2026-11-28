@@ -3,7 +3,7 @@ SunSpec model definitions and register access layouts used by the Modbus control
 
 MODELS maps each SunSpec model ID to it's named register definitions. Register
 addresses are relative to the start of each model (counting from one). Each definition
-specifies the register's data type, optional scaling, and write permissions.
+specifies the register's data type, optional scaling, write permissions, and constraints.
 """
 
 from collections.abc import Iterator, Mapping
@@ -14,6 +14,9 @@ from solala.delegates.power_controller.modbus_power_controller.modbus_register_a
 from solala.delegates.power_controller.modbus_power_controller.modbus_register_access import RegisterAccess, str16, \
     str8, uint16, scaled_uint16, \
     scaled_int16
+from solala.registers.register_constraint import (
+    NON_NEGATIVE_INTEGER, NON_NEGATIVE_NUMBER, PERCENTAGE, SIGNED_PERCENTAGE, enum_ints_coded,
+)
 
 MPPT_MODEL: MODBUS_MODEL = 160  # special model with variable number of registers
 
@@ -34,6 +37,12 @@ _DCWH_SF = 6  # Model 160
 
 _W_SF = 23  # Model 201
 _TotWh_SF = 55  # Model 201
+
+_CONN_CHOICES = {'disconnect': 0, 'connect': 1}
+_WMAX_LIM_ENA_CHOICES = {'limit disabled': 0, 'limit enabled': 1}
+_STOR_CTL_MOD_CHOICES = {'no limits': 0, 'charge limit': 1, 'discharge limit': 2, 'both limits': 3}
+_CHA_GRI_SET_CHOICES = {'PV charging': 0, 'grid charging allowed': 1}
+
 
 MODELS: Mapping[MODBUS_MODEL, dict[str, RegisterAccess]] = {
 
@@ -81,27 +90,27 @@ MODELS: Mapping[MODBUS_MODEL, dict[str, RegisterAccess]] = {
 
     # Inverter Control
     123: {
-        'Conn_WinTms': uint16(3, writable=True),
-        'Conn_RvrtTms': uint16(4, writable=True),
-        'Conn': uint16(5, writable=True),
-        'WMaxLimPct': scaled_uint16(6, _WMaxLimPct_SF, writable=True),
-        'WMaxLimPct_WinTms': uint16(7, writable=True),
-        'WMaxLimPct_RvrtTms': uint16(8, writable=True),
-        'WMaxLimPct_RmpTms': uint16(9, writable=True),
-        'WMaxLim_Ena': uint16(10, writable=True),
+        'Conn_WinTms': uint16(3, writable=(NON_NEGATIVE_INTEGER,)),
+        'Conn_RvrtTms': uint16(4, writable=(NON_NEGATIVE_INTEGER,)),
+        'Conn': uint16(5, writable=(enum_ints_coded(_CONN_CHOICES),)),
+        'WMaxLimPct': scaled_uint16(6, _WMaxLimPct_SF, writable=(PERCENTAGE,)),
+        'WMaxLimPct_WinTms': uint16(7, writable=(NON_NEGATIVE_INTEGER,)),
+        'WMaxLimPct_RvrtTms': uint16(8, writable=(NON_NEGATIVE_INTEGER,)),
+        'WMaxLimPct_RmpTms': uint16(9, writable=(NON_NEGATIVE_INTEGER,)),
+        'WMaxLim_Ena': uint16(10, writable=(enum_ints_coded(_WMAX_LIM_ENA_CHOICES),)),
     },
 
     # Storage Control
     124: {
-        'WchaMax': scaled_uint16(3, _WChaMax_SF, writable=True),
-        'WchaGra': scaled_uint16(4, _WChaDisChaGra_SF, writable=True),
-        'WdisChaGra': scaled_uint16(5, _WChaDisChaGra_SF, writable=True),
-        'StorCtl_Mod': uint16(6, writable=True),  # Bitmask: 1 = charge limit, 2 = discharge limit
-        'MinRsvPct': scaled_uint16(8, _MinRsvPct_SF, writable=True),
+        'WchaMax': scaled_uint16(3, _WChaMax_SF, writable=(NON_NEGATIVE_NUMBER,)),
+        'WchaGra': scaled_uint16(4, _WChaDisChaGra_SF, writable=(NON_NEGATIVE_NUMBER,)),
+        'WdisChaGra': scaled_uint16(5, _WChaDisChaGra_SF, writable=(NON_NEGATIVE_NUMBER,)),
+        'StorCtl_Mod': uint16(6, writable=(enum_ints_coded(_STOR_CTL_MOD_CHOICES),)),
+        'MinRsvPct': scaled_uint16(8, _MinRsvPct_SF, writable=(PERCENTAGE,)),
         'ChaState': scaled_uint16(9, _ChaState_SF),
-        'OutWRte': scaled_int16(13, _InOutWRte_SF, writable=True),
-        'InWRte': scaled_int16(14, _InOutWRte_SF, writable=True),
-        'ChaGriSet': uint16(18, writable=True),
+        'OutWRte': scaled_int16(13, _InOutWRte_SF, writable=(SIGNED_PERCENTAGE,)),
+        'InWRte': scaled_int16(14, _InOutWRte_SF, writable=(SIGNED_PERCENTAGE,)),
+        'ChaGriSet': uint16(18, writable=(enum_ints_coded(_CHA_GRI_SET_CHOICES),)),
     },
 
     # Smart Meter

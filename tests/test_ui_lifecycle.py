@@ -5,7 +5,8 @@ from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
-from solala.control.modes_and_policies import ControlMode, InverterMode, InverterPolicy
+from solala.control.control_settings import ControlSettings, ControlUpdate
+from solala.control.control_mode import ControlMode, InverterMode, InverterPolicy
 from solala.delegates.power_pricer.price import Price
 from solala.server.css_colours import Colours
 from solala.server.day_navigator import DayNavigator
@@ -52,12 +53,14 @@ class InverterButtonTestCase(unittest.IsolatedAsyncioTestCase):
         )
         click = fixed_limit.on_click.call_args.args[0]
 
-        with patch('solala.server.page_updaters.control_loop.set_control', new_callable=AsyncMock) as set_control:
+        controls = ControlSettings()
+        await controls.update(ControlUpdate(inverter_policy=InverterPolicy.NEG_FEED_IN_ZERO_EXPORT))
+        with patch('solala.server.page_updaters.control_loop.get_control_settings', return_value=controls):
             await click()
 
-        set_control.assert_awaited_once_with(
-            inverter_mode=InverterMode.FIXED_LIMIT, inverter_policy=InverterPolicy.MANUAL,
-        )
+        requested = await controls.snapshot()
+        self.assertIs(requested.inverter_mode, InverterMode.FIXED_LIMIT)
+        self.assertIs(requested.inverter_policy, InverterPolicy.MANUAL)
         fixed_limit.props.assert_called_with('color=blue')
 
         control = ControlMode(inverter_mode=InverterMode.FIXED_LIMIT, fixed_limit_pct=37.125)

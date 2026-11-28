@@ -5,12 +5,23 @@ from functools import partial
 import tinytuya
 
 from solala.delegates.power_consumer.consumer_status import ConsumerStatus
-from solala.delegates.power_consumer.power_consumer import PowerConsumer, SwitchRegister
-from solala.register import AsyncCallRegister, Register, RegisterValue, check_type, check_value
-from solala.register_bank import RegisterBank
+from solala.delegates.power_consumer.power_consumer import PowerConsumer
+from solala.registers.register import CallRegister, Register
+from solala.registers.register_bank import RegisterBank
+from solala.registers.types import RegisterType, RegisterValue, check_value, resolve_register_type
 from solala.utils.json_extras import JSONDict
 from solala.utils.micro_cache import AsyncMicroCache
 from solala.utils.type_extras import check_bool, check_non_negative, check_num
+
+# Tuya's smart metering socket profile. Numeric values are exposed as raw DP integers.
+_REGISTER_TYPES: dict[str, RegisterType] = {
+    '1': bool,  # switch_1
+    '9': int,  # countdown_1
+    '17': int,  # add_ele
+    '18': int,  # cur_current
+    '19': int,  # cur_power
+    '20': int,  # cur_voltage
+}
 
 
 class TuyaLocalPowerConsumer(PowerConsumer):
@@ -150,10 +161,11 @@ class TuyaLocalPowerConsumer(PowerConsumer):
                 registers: dict[str, Register] = {}
                 for key, value in dps.items():
                     try:
-                        reg_type = check_type(type(value))
+                        sample = check_value(value)
+                        reg_type = resolve_register_type(key, sample, _REGISTER_TYPES)
                     except TypeError:
                         continue
-                    registers[key] = SwitchRegister(self) if key == '1' else AsyncCallRegister(
+                    registers[key] = self._switch_register() if key == '1' else CallRegister(
                         partial(self._get_register_value, key), reg_type,
                     )
                 bank = RegisterBank(registers)

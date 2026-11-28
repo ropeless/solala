@@ -1,8 +1,12 @@
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
+
+from pydantic import ValidationError
 
 from solala.control import control_loop
 from solala.control.control_loop_error import ControlLoopError
+from solala.delegates.power_controller.modbus_power_controller.modbus import Modbus
+from solala.delegates.power_controller.modbus_power_controller.modbus_power_controller import ModbusPowerController
 from solala.settings import (
     DatabaseConnection, DummyConsumerConnection, DummyControllerConnection, DummyPricerConnection,
     DummySolarForecasterConnection, ModbusControllerConnection,
@@ -14,6 +18,24 @@ class DelegateConnectionsTestCase(unittest.IsolatedAsyncioTestCase):
     """
     Verify connection errors and outcome logging for the primary delegates.
     """
+
+    def test_modbus_settings_validate_the_battery_reserve(self) -> None:
+        for reserve in (True, False, -1, 101, float('nan'), float('inf'), -float('inf')):
+            with self.subTest(reserve=reserve):
+                with self.assertRaisesRegex(ValidationError, 'default_MinRsvPct'):
+                    ModbusControllerConnection(address='192.0.2.1', default_MinRsvPct=reserve)
+        for reserve in (0, 7.5, 100):
+            with self.subTest(reserve=reserve):
+                settings = ModbusControllerConnection(address='192.0.2.1', default_MinRsvPct=reserve)
+                self.assertEqual(settings.default_MinRsvPct, reserve)
+
+    def test_modbus_controller_rejects_an_invalid_reserve_before_using_modbus(self) -> None:
+        modbus = Mock(spec=Modbus)
+        for reserve in (-1, 101, float('nan'), float('inf'), -float('inf')):
+            with self.subTest(reserve=reserve):
+                with self.assertRaisesRegex(ValueError, 'default_MinRsvPct'):
+                    ModbusPowerController(modbus, default_MinRsvPct=reserve)
+        self.assertEqual(modbus.mock_calls, [])
 
     async def test_modbus_factory_reports_effective_configuration(self) -> None:
         defaults = ModbusControllerConnection(address='192.0.2.1')

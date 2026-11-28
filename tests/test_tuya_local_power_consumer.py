@@ -62,9 +62,13 @@ class TuyaLocalPowerConsumerTestCase(unittest.IsolatedAsyncioTestCase):
             await self.consumer.get_status()
 
     async def test_registers(self) -> None:
+        self.device.status.return_value['dps']['250'] = 25
         bank = await self.consumer.get_registers()
         self.assertIs(bank, await self.consumer.get_registers())
-        self.assertIsNotNone(bank)
+        self.assertIs(bank['1'].reg_type, bool)
+        self.assertIs(bank['19'].reg_type, int)
+        self.assertEqual(await bank['19'].get(), 23743)
+        self.assertIs(bank['250'].reg_type, float)
 
     async def test_status_cache(self) -> None:
         await self.consumer.get_status()

@@ -28,7 +28,7 @@ class ControlHealthLifecycleTestCase(unittest.IsolatedAsyncioTestCase):
             'inverter_command', Severity.WARNING, 'Inverter command outcome is uncertain')
 
         await self.state.reset_controller(None, None)
-        control_loop._check_power_controller(self.state, self.state.control.prev_state)
+        control_loop._check_power_controller(self.state, self.state.prev_control)
 
         self.assertEqual(
             {issue.key for issue in self.state.health.get_issues()},
@@ -46,11 +46,11 @@ class ControlHealthLifecycleTestCase(unittest.IsolatedAsyncioTestCase):
         second_controller = object()
 
         self.state.connections.controller = first_controller
-        control_loop._check_power_controller(self.state, self.state.control.prev_state)
+        control_loop._check_power_controller(self.state, self.state.prev_control)
         self.state.connections.controller = second_controller
-        control_loop._check_power_controller(self.state, self.state.control.prev_state)
+        control_loop._check_power_controller(self.state, self.state.prev_control)
 
-        self.assertIs(self.state.control.prev_state.controller, second_controller)
+        self.assertIs(self.state.prev_control.controller, second_controller)
         self.assertEqual(
             tuple(issue.key for issue in self.state.health.get_issues()),
             ('inverter_command',),

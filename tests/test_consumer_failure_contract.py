@@ -144,13 +144,17 @@ class ConsumerFailureContractTestCase(unittest.IsolatedAsyncioTestCase):
         consumer._tuya = Mock()
         consumer._tuya.get.side_effect = [
             {'success': False, 'code': 1004, 'msg': 'sign invalid'},
-            {'success': True, 'result': [{'code': 'cur_power', 'value': 400}]},
+            {'success': True, 'result': [
+                {'code': 'cur_power', 'value': 400},
+                {'code': 'custom_metric', 'value': 25},
+            ]},
         ]
         with self.assertRaises(ConnectionError):
             await consumer.get_registers()
         self.assertIsNone(consumer._register_bank)
         bank = await consumer.get_registers()
-        self.assertIn('cur_power', bank)
+        self.assertIs(bank['cur_power'].reg_type, int)
+        self.assertIs(bank['custom_metric'].reg_type, float)
         self.assertIs(await consumer.get_registers(), bank)
 
     async def test_register_bank_captures_read_error_without_hiding_it(self) -> None:
