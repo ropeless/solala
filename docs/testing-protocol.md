@@ -3,8 +3,8 @@
 ## Framework and layout
 
 - Write unit tests with Python's standard-library `unittest` package.
-- Place test modules under `tests/`. Use subfolders when they make the
-  tests easier to understand.
+- Place test modules under `tests/`. Put nested test modules in subpackages
+  with an `__init__.py` so the suite can discover them.
 - Name each module `test_XXXX.py`, where `XXXX` identifies the package,
   module, or other unit under test.
 
@@ -19,8 +19,9 @@ After applying the fix, rerun the test and confirm that it passes.
 ## Test isolation
 
 - Keep test inputs and fixtures under `src/` or `tests/`.
-- Keep generated fixtures in a temporary directory under `tests/` and clean them up after the test.
-- Never read or write files to any other directory in a unit test.
+- Keep generated fixtures in a unique directory created with
+  `tempfile.TemporaryDirectory()` outside the checkout, and clean it up after the test.
+- Limit file access to repository fixtures and temporary directories owned by the test.
 - Unit tests and the code they exercise must neither write to stdout or
   stderr nor require input from stdin. The one exception is that the test runner may report results.
 - Unit tests must run without network operations.

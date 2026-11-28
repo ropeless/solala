@@ -13,7 +13,7 @@ NUMBER_OF_RUNS: int = 1
 
 def test_modules() -> list[str]:
     """
-    Find all test modules in this folder, and sub-folders, recursively.
+    Find test modules in this folder and its test subpackages.
     """
     root = Path(__file__).parent
     modules = list(_test_modules_r(root.name, root))
@@ -22,15 +22,13 @@ def test_modules() -> list[str]:
 
 def _test_modules_r(prefix: str, folder: Path) -> Iterator[str]:
     """
-    Find all test modules in the given folder, and sub-folders, recursively.
+    Discover tests recursively through Python packages.
     """
     for file in folder.iterdir():
-        if file.is_dir() and not file.name.startswith('_'):
-            next_prefix = f'{prefix}.{file.name}'
-            for module in _test_modules_r(next_prefix, file):
-                yield module
-        elif file.is_file() and file.suffix == '.py' and file.name.startswith('test_'):
+        if file.name.startswith('test_') and file.suffix == '.py' and file.is_file():
             yield f'{prefix}.{file.stem}'
+        elif not file.name.startswith('_') and (file / '__init__.py').is_file():
+            yield from _test_modules_r(f'{prefix}.{file.name}', file)
 
 
 def main() -> int:

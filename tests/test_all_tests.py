@@ -19,12 +19,15 @@ class TestModuleDiscovery(TestCase):
         """
         Include nested Python tests and ignore similarly named data files.
         """
-        directory = self.enterContext(TemporaryDirectory(dir=Path(__file__).resolve().parent))
+        directory = self.enterContext(TemporaryDirectory())
         root = Path(directory)
         nested = root / 'nested'
         nested.mkdir()
         (nested / '__init__.py').touch()
         (nested / 'test_nested.py').touch()
+        scratch = root / 'scratch'
+        scratch.mkdir()
+        (scratch / 'test_fixture.py').touch()
         (root / 'test_example.py').touch()
         (root / 'test_projects.xlsx').touch()
         (root / 'helpers.py').touch()

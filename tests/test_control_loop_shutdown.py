@@ -104,7 +104,7 @@ class ControlLoopShutdownTestCase(unittest.IsolatedAsyncioTestCase):
             control_loop.exit_control_loop()
 
         with (
-            tempfile.TemporaryDirectory(dir=Path(__file__).parent) as directory,
+            tempfile.TemporaryDirectory() as directory,
             patch.object(control_loop, '_CONTROL_STATE', state),
             patch.object(control_loop, '_REGISTERS', registers),
             patch.object(control_loop, '_control_loop', side_effect=main_loop),
@@ -222,7 +222,7 @@ class ControlLoopShutdownTestCase(unittest.IsolatedAsyncioTestCase):
                     control_loop.exit_control_loop()
 
                 with (
-                    tempfile.TemporaryDirectory(dir=Path(__file__).parent) as directory,
+                    tempfile.TemporaryDirectory() as directory,
                     patch.object(control_loop, '_CONTROL_STATE', state),
                     patch.object(control_loop, '_REGISTERS'),
                     patch.object(control_loop, '_control_loop', side_effect=main_loop),

@@ -24,7 +24,7 @@ class SettingsPersistenceTestCase(unittest.IsolatedAsyncioTestCase):
 
     async def asyncSetUp(self) -> None:
         self.state = control_loop._ControlState()
-        self.tempdir = tempfile.TemporaryDirectory(dir=Path(__file__).parent)
+        self.tempdir = tempfile.TemporaryDirectory()
         self.addCleanup(self.tempdir.cleanup)
         self.settings_path = Path(self.tempdir.name) / 'settings.json'
         self.state.settings_persistence.path = self.settings_path
