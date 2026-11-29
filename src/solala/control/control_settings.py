@@ -9,9 +9,9 @@ The `control_settings` module accepts requests to change battery and inverter
 modes, policies, and parameters. The GUI's control buttons and the writable
 control registers submit updates here.
 
-`solala.control.control_loop.get_control_mode()` returns the reported settings
-from `ControlSettings`. After a failed one-shot command, the reported mode can
-be `UNKNOWN` while the requested mode is retained.
+`ControlSettings.status_snapshot()` reports the requested settings with failed
+one-shot modes shown as `UNKNOWN`. The control loop uses this snapshot and its
+policy decisions to report the current control state.
 
 There are three classes in this module, each with distinct responsibilities.
 

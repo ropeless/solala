@@ -688,19 +688,21 @@ def get_control_settings() -> ControlSettings:
 
 async def get_control_mode() -> ControlMode:
     """
-    Get what the control loop is aiming to do for the user.
-    """
-    return await get_control_settings().status_snapshot()
+    Return a snapshot of the control loop's current modes, policies, and parameters.
 
-
-async def get_prev_control_mode() -> ControlMode:
+    Each active automatic policy supplies the mode from the last completed step
+    if that step used the same policy. Manual modes and automatic policies
+    awaiting a matching step use the reported settings. The modes describe the
+    loop's control decisions.
     """
-    Get the control mode last requested by the control loop.
-
-    This is not a verified hardware state. Inverter DISABLE, FIXED_LIMIT and ZERO_EXPORT
-    commands are retried every iteration, even when a command fails.
-    """
-    return _CONTROL_STATE.prev_control.control_mode.copy()
+    state = _CONTROL_STATE
+    current = await state.control.status_snapshot()
+    previous = state.prev_control.control_mode
+    if current.battery_policy is not BatteryPolicy.MANUAL and current.battery_policy is previous.battery_policy:
+        current.battery_mode = previous.battery_mode
+    if current.inverter_policy is not InverterPolicy.MANUAL and current.inverter_policy is previous.inverter_policy:
+        current.inverter_mode = previous.inverter_mode
+    return current
 
 
 async def get_power_status() -> PowerStatus:
@@ -1885,12 +1887,11 @@ async def _insert_measurement(dt_now: datetime, db: SolalaDatabase) -> None:
     log_info('Gathering a measurement for the database')
     today = dt_now.astimezone(local_time_zone()).date()
 
-    control_mode: ControlMode
+    control_mode = _CONTROL_STATE.prev_control.control_mode.copy()
     power_status: PowerStatus
     price: Price
     daily_forecast: DailySolarForecast
-    control_mode, power_status, price, daily_forecast = await asyncio.gather(
-        get_prev_control_mode(),
+    power_status, price, daily_forecast = await asyncio.gather(
         get_power_status(),
         get_price_now_no_estimate(),
         get_solar_forecast(today)

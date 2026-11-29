@@ -1,12 +1,13 @@
 import importlib
 import unittest
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock, call, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 from solala.constants import Constants
 from solala.control.control_settings import ControlUpdate
 from solala.control.control_mode import BatteryMode, BatteryPolicy, InverterMode, InverterPolicy
 from solala.delegates.power_pricer.price import Price
+from solala.server.page_updaters import InverterButtonUpdater
 
 control_loop = importlib.import_module('solala.control.control_loop')
 
@@ -81,11 +82,18 @@ class ControlPolicyTestCase(unittest.IsolatedAsyncioTestCase):
             with self.subTest(buy_price=price):
                 await self.step(price, 100)
                 self.assertEqual(self.state.prev_control.control_mode.battery_mode, expected)
+                self.assertIs((await control_loop.get_control_mode()).battery_mode, expected)
         self.assertEqual(self.controller.force_charge.await_count, 1)
         self.assertEqual(self.controller.enable_battery.await_count, 1)
 
     async def test_inverter_export_hysteresis_and_boundaries(self) -> None:
         await self.state.control.update(ControlUpdate(inverter_policy=InverterPolicy.NEG_FEED_IN_ZERO_EXPORT))
+        enable = MagicMock(text='ENABLE')
+        zero_export = MagicMock(text='ZERO EXPORT')
+        updater = InverterButtonUpdater(
+            {InverterMode.ENABLE: enable, InverterMode.ZERO_EXPORT: zero_export},
+            {InverterPolicy.NEG_FEED_IN_ZERO_EXPORT: MagicMock()},
+        )
         for price, expected in [
             (-5, InverterMode.ENABLE),
             (-6, InverterMode.ZERO_EXPORT),
@@ -98,6 +106,12 @@ class ControlPolicyTestCase(unittest.IsolatedAsyncioTestCase):
             with self.subTest(feed_in_price=price):
                 await self.step(100, price)
                 self.assertEqual(self.state.prev_control.control_mode.inverter_mode, expected)
+                self.assertIs((await control_loop.get_control_mode()).inverter_mode, expected)
+                await updater.update()
+                enable.props.assert_called_with('color=grey-7' if expected is InverterMode.ENABLE else 'color=grey-6')
+                zero_export.props.assert_called_with(
+                    'color=grey-7' if expected is InverterMode.ZERO_EXPORT else 'color=grey-6',
+                )
         self.assertEqual(self.controller.zero_export.await_count, 4)
         self.assertEqual(self.controller.enable_inverter.await_count, 1)
         self.controller.zero_export.assert_any_await(change_duration=Constants.CONTROL_DURATION)
@@ -116,9 +130,9 @@ class ControlPolicyTestCase(unittest.IsolatedAsyncioTestCase):
                 await self.state.control.update(ControlUpdate(inverter_policy=InverterPolicy.NEG_FEED_IN_ZERO_EXPORT))
                 self.controller.fixed_limit.reset_mock()
                 await self.step(100, feed_in)
-                self.assertEqual((await control_loop.get_prev_control_mode()).inverter_mode, expected)
+                self.assertEqual((await control_loop.get_control_mode()).inverter_mode, expected)
                 await self.step(100, 0)
-                self.assertEqual((await control_loop.get_prev_control_mode()).inverter_mode, expected)
+                self.assertEqual((await control_loop.get_control_mode()).inverter_mode, expected)
                 self.controller.fixed_limit.assert_not_awaited()
 
     async def test_automatic_policy_preserves_fixed_limit_until_valid_price(self) -> None:
@@ -134,13 +148,13 @@ class ControlPolicyTestCase(unittest.IsolatedAsyncioTestCase):
             await self.step(100, 100, is_estimate=True)
             await self.step(100, float('nan'))
 
-        self.assertEqual((await control_loop.get_prev_control_mode()).inverter_mode, InverterMode.FIXED_LIMIT)
+        self.assertEqual((await control_loop.get_control_mode()).inverter_mode, InverterMode.FIXED_LIMIT)
         self.assertEqual(self.state.health.severity, control_loop.Severity.CAUTION)
         self.assertEqual(self.controller.fixed_limit.await_args_list, [
             call(35, change_duration=Constants.CONTROL_DURATION),
         ] * 3)
         await self.step(100, 0)
-        self.assertEqual((await control_loop.get_prev_control_mode()).inverter_mode, InverterMode.ZERO_EXPORT)
+        self.assertEqual((await control_loop.get_control_mode()).inverter_mode, InverterMode.ZERO_EXPORT)
         self.assertEqual(self.state.health.severity, control_loop.Severity.LIVE)
         self.controller.zero_export.assert_awaited_once_with(change_duration=Constants.CONTROL_DURATION)
 
@@ -252,7 +266,7 @@ class ControlPolicyTestCase(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(control_loop.LOGGER, 'exception') as log_exception:
             await self.step(100, 100)
-            effective = await control_loop.get_prev_control_mode()
+            effective = await control_loop.get_control_mode()
             self.assertEqual(effective.inverter_mode, InverterMode.FIXED_LIMIT)
             self.assertEqual(effective.fixed_limit_pct, 37.125)
             self.assertEqual(self.state.prev_control.inverter_commanded_mode, InverterMode.UNKNOWN)

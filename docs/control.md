@@ -35,6 +35,13 @@ keeps applying the fixed cap until it has a finite, non-estimated feed-in price.
 It then starts in Enable if the price is above the enable threshold, or Zero
 Export otherwise. Subsequent prices use the normal hysteresis rules.
 
+`control_loop.get_control_mode()` reports the current control state. Under an
+automatic policy, it reports the mode from the last completed step when
+that step used the active policy.
+Manual control and automatic policies awaiting a matching step use the
+reported settings. The GUI uses this state to highlight the selected modes.
+Hardware telemetry reports the device's actual state.
+
 The mode, policy and thresholds are represented together by `ControlMode`
 in `../src/solala/control`. The control loop
 evaluates these settings and sends commands through the `PowerController`
