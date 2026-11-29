@@ -273,7 +273,7 @@ async def _build_status_page(container: Element, session: PageSession) -> None:
     Build the formatted control-loop status display.
     """
     with container:
-        with ui.card().classes('w-full'):
+        with ui.element('div').classes('w-full'):
             ui.label('Status').classes('dashboard-card-title')
             updater = StatusUpdater(
                 status_element=ui.code(language='nothing').classes('text-sm w-full grow')
@@ -287,7 +287,7 @@ async def _build_connection_page(container: Element, _: PageSession) -> None:
     Display the current connection information as formatted JSON.
     """
     with container:
-        with ui.card().classes('w-full'):
+        with ui.element('div').classes('w-full'):
             ui.label('Connection').classes('dashboard-card-title')
             connection_info: JSONDict = await control_loop.get_connection_info()
             json_as_str = render_json(
@@ -326,7 +326,7 @@ async def _build_registers_page(container: Element, session: PageSession) -> Non
     Build the register display and register its refresh listener.
     """
     with container:
-        with ui.card().classes('w-full'):
+        with ui.element('div').classes('w-full'):
             ui.label('Registers').classes('dashboard-card-title')
             updater = RegistersUpdater(
                 session,
