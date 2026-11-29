@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from time import monotonic
 from typing import Literal
@@ -7,6 +7,7 @@ from typing import Literal
 from solala.constants import Constants
 from solala.delegates.power_consumer.consumer_status import ConsumerStatus
 from solala.delegates.power_consumer.power_consumer import PowerConsumer
+from solala.registers.register import Register
 from solala.registers.register_bank import RegisterBank
 from solala.utils.json_extras import JSONDict
 
@@ -38,10 +39,11 @@ class PowerConsumerManager:
 
     def __init__(
             self,
+            *,
             consumer: PowerConsumer,
             status_expiry_duration: timedelta = Constants.CONSUMER_STATUS_CACHE_TIME,
-            *,
             on_read_complete: ConsumerReadObserver | None = None,
+            close_delegate: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         """
         Start a worker for the consumer on the current event loop.
@@ -54,9 +56,11 @@ class PowerConsumerManager:
                 a status or discovery attempt completes. It receives this
                 manager, the operation, and the exception or None on success.
                 Pending, cancelled, and retired reads produce no callback.
+            close_delegate: Optional managed close operation for the delegate.
         """
         self._consumer: PowerConsumer = consumer
         self._on_read_complete = on_read_complete
+        self._close_delegate = close_delegate
         self._registers: RegisterBank | None = None
         self._status: ConsumerStatus | None = None
         self._status_expiry_duration: float = status_expiry_duration.total_seconds()
@@ -85,6 +89,13 @@ class PowerConsumerManager:
         if not self._closed and self._registers is None and not self._need_registers:
             self._need_registers = True
             self._wake.set()
+
+    @property
+    def switch_register(self) -> Register:
+        """
+        Return the delegate's switch register for this connection.
+        """
+        return self._consumer.switch_register
 
     @property
     def discovered_registers(self) -> RegisterBank | None:
@@ -162,7 +173,8 @@ class PowerConsumerManager:
                         self._need_registers = False
                     self._notify_read_complete('registers', discovery_error)
         finally:
-            await self._consumer.close()
+            close = self._close_delegate if self._close_delegate is not None else self._consumer.close
+            await close()
 
     def _notify_read_complete(self, operation: ConsumerReadOperation, error: Exception | None) -> None:
         if not self._closed and self._on_read_complete is not None:

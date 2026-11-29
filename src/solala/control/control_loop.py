@@ -1,16 +1,17 @@
 import asyncio
 import json
 import math
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterable, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, UTC, date
 from functools import partial
 from logging import INFO
 from pathlib import Path
+from typing import Any
 
 from psycopg import DatabaseError
-from pymodbus.client import ModbusTcpClient
+from pymodbus.client import AsyncModbusTcpClient
 
 from solala.constants import Constants, GUI_TIMESTAMP_FORMAT
 from solala.control.control_health import ControlHealth, HealthIssue, Severity
@@ -20,7 +21,7 @@ from solala.control.control_settings import ControlSettings, ControlUpdate
 from solala.control.loop_listener import LoopListener
 from solala.control.control_mode import BatteryMode, InverterMode, BatteryPolicy, InverterPolicy, ControlMode
 from solala.control.power_consumer_manager import ConsumerReadOperation, PowerConsumerManager
-from solala.control.register_manager import RegisterManager
+from solala.control.register_manager import RegisterManager, RegisterOwner
 from solala.control.resolve_addresses import ResolvedAddress, resolve_addresses
 from solala.database.solala_database import SolalaDatabase, Measurement
 from solala.database.solala_database_connections import SolalaDatabaseConnections
@@ -33,6 +34,7 @@ from solala.delegates.power_consumer.tuya_local_power_consumer.tuya_local_power_
 from solala.delegates.power_controller.dummy_power_controller.dummy_power_controller import DummyPowerController
 from solala.delegates.power_controller.modbus_power_controller.modbus import Modbus, ModbusDevice
 from solala.delegates.power_controller.modbus_power_controller.modbus_power_controller import ModbusPowerController
+from solala.delegates.power_controller.modbus_power_controller.modbus_register_access import ModbusConnection
 from solala.delegates.power_controller.power_controller import PowerController
 from solala.delegates.power_controller.power_controller import PowerStatus
 from solala.delegates.power_pricer.amber_power_pricer.amber_power_pricer import AmberPowerPricer
@@ -45,7 +47,10 @@ from solala.delegates.solar_forecaster.solar_forecast import SolarForecast
 from solala.delegates.solar_forecaster.solar_forecaster import SolarForecaster, DailySolarForecast
 from solala.delegates.solar_forecaster.weather_code import WeatherCode
 from solala.logger import LOGGER
+from solala.registers.bank_manager import BankManager as _BankManager
+from solala.registers.bank_manager import ConnectionReference as _RegisterConnection
 from solala.registers.register_bank import RegisterBank, EMPTY_REGISTER_BANK
+from solala.registers.register_bank_access import RegisterBankAccess
 from solala.settings import Settings, AmberPricerConnection, ModbusControllerConnection, TeslaWallConnectorConnection, \
     ControllerConnection, PricerConnection, ConsumerConnection, DummyControllerConnection, DummyPricerConnection, \
     DummyConsumerConnection, ForecasterConnection, OpenMeteoConnection, DummySolarForecasterConnection, \
@@ -216,10 +221,13 @@ class _ConnectionsState:
 
     # These are the work delegates for accessing the solar power system and database.
     controller: PowerController | None = None
+    controller_generation: int = 0
+    preparing_controllers: set[asyncio.Task[None]] = field(default_factory=set)
     pricer: PowerPricer | None = None
     forecaster: SolarForecaster | None = None
     consumers: dict[str, PowerConsumerManager] = field(default_factory=dict)
     closing_consumers: dict[str, asyncio.Task[None]] = field(default_factory=dict)
+    register_connections: dict[RegisterOwner, _RegisterConnection] = field(default_factory=dict)
     shutting_down: bool = False
     database_connections: SolalaDatabaseConnections | None = None
 
@@ -343,11 +351,14 @@ class _ControlState:
 
     async def reset_pricer(self, pricer: PowerPricer | None, settings: PricerConnection | None) -> None:
         assert (pricer is None) == (settings is None)
+        source_changed = self.connections.pricer is not pricer
         self.connections.pricer = pricer
         self.connections.pricer_settings = settings
 
         # Invalidate cached status
         await self.cache.price_cache.invalidate()
+        if source_changed:
+            _REGISTERS.invalidate_price_status()
         await self.cache.price_forecast_cache.invalidate()
         async with _cache_state():
             self.cache.demand_window_cache.clear()
@@ -397,6 +408,8 @@ class _ControlState:
         key = f'consumer_{operation}:{name}'
         if read_error is None:
             self.health.report_success(key, log_message=f'Consumer {name!r} {operation} recovered')
+            if operation == 'registers':
+                _REGISTERS.get_register_bank()
         else:
             message = f'Consumer {name!r} {operation} unavailable'
             self.health.report_failure(key, Severity.CAUTION, message, log_message=f'{message}: {read_error!r}')
@@ -740,6 +753,38 @@ def get_register_bank() -> RegisterBank:
     bank when delegates change or publish newly discovered registers.
     """
     return _REGISTERS.get_register_bank()
+
+
+def get_register_bank_access() -> RegisterBankAccess:
+    """
+    Return the register operations available to managed bank clients.
+    """
+    _REGISTERS.get_register_bank()
+    return _BANK_MANAGER
+
+
+def _publish_register_bank(bank: RegisterBank, owners: Mapping[str, RegisterOwner]) -> None:
+    connections = _CONTROL_STATE.connections.register_connections
+    owned = {name: connections[owner] for name, owner in owners.items() if owner in connections}
+    if len(owned) != len(owners):
+        bank = RegisterBank((name, register) for name, register in bank.items() if name not in owners or name in owned)
+    _BANK_MANAGER.publish(bank, owners=owned)
+
+
+def _retire_register_connection(connections: _ConnectionsState, owner: RegisterOwner) -> _RegisterConnection | None:
+    reference = connections.register_connections.pop(owner, None)
+    if reference is not None:
+        _BANK_MANAGER.retire_connection(reference)
+    return reference
+
+
+async def _close_register_connection(
+        reference: _RegisterConnection | None, close: Callable[[], Awaitable[None]],
+) -> None:
+    if reference is None:
+        await close()
+    else:
+        await _BANK_MANAGER.close_connection(reference, close)
 
 
 def request_consumer_register_discovery() -> None:
@@ -1096,36 +1141,67 @@ async def connect_controller(controller_connection: ControllerConnection) -> Non
         ControlLoopError: If the power controller cannot be connected.
     """
     with _report_connection_errors('connect', 'power controller'):
+        async with _connections_state() as current_connections:
+            _require_connection_setup(current_connections)
+            current_connections.controller_generation += 1
+            generation = current_connections.controller_generation
+            preparation = asyncio.create_task(_prepare_controller(controller_connection, generation))
+            current_connections.preparing_controllers.add(preparation)
+            preparation.add_done_callback(current_connections.preparing_controllers.discard)
+        try:
+            await asyncio.shield(preparation)
+        except asyncio.CancelledError as cancellation:
+            cleanup = asyncio.create_task(_cancel_controller_preparation(preparation))
+            try:
+                await _await_task_completion(cleanup)
+            except Exception as preparation_error:
+                raise cancellation from preparation_error
+            raise
+
+
+async def _prepare_controller(controller_connection: ControllerConnection, generation: int) -> None:
+    preparation = asyncio.current_task()
+    assert preparation is not None
+
+    controller: PowerController
+    if controller_connection.type == DummyControllerConnection.TYPE:
+        assert isinstance(controller_connection, DummyControllerConnection)
+        controller = _connect_dummy_controller(controller_connection)
+    elif controller_connection.type == ModbusControllerConnection.TYPE:
+        assert isinstance(controller_connection, ModbusControllerConnection)
+        controller = await _connect_modbus(controller_connection)
+    else:
+        raise ControlLoopError(
+            'unknown controller connection type',
+            errors={'type': controller_connection.type}
+        )
+
+    managed = False
+
+    async def close_unmanaged_controller() -> None:
+        if not managed:
+            await controller.close()
+
+    async def install() -> None:
+        nonlocal managed
         replacement_error: Exception | asyncio.CancelledError | None = None
         async with _persist_settings_change() as connections:
             _require_connection_setup(connections)
-            controller: PowerController
+            if generation != connections.controller_generation:
+                raise ControlLoopError('power controller connection request was superseded')
 
-            if controller_connection.type == DummyControllerConnection.TYPE:
-                assert isinstance(controller_connection, DummyControllerConnection)
-                controller = _connect_dummy_controller(controller_connection)
-            elif controller_connection.type == ModbusControllerConnection.TYPE:
-                assert isinstance(controller_connection, ModbusControllerConnection)
-                controller = _connect_modbus(controller_connection)
-            else:
-                raise ControlLoopError(
-                    'unknown controller connection type',
-                    errors={'type': controller_connection.type}
-                )
-
-            previous_detached = False
+            previous_controller = connections.controller
+            connections.register_connections[controller] = _BANK_MANAGER.open_connection()
+            # From here, a failed installation must retire and drain the managed connection.
+            managed = True
+            connections.preparing_controllers.discard(preparation)
             try:
-                async with _prepare_delegate(controller.close):
-                    connection_info = json.dumps(controller.get_connection_info())
-                    previous_controller = connections.controller
+                async with _prepare_delegate(lambda: _close_managed_controller(connections, controller)):
                     if previous_controller is not None:
-                        await previous_controller.close()
-                        await _CONTROL_STATE.reset_controller(None, None)
-                        previous_detached = True
-                        await _REGISTERS.update_controller(None)
+                        await _close_and_detach_controller(connections, previous_controller)
                     await _REGISTERS.update_controller(controller)
             except (Exception, asyncio.CancelledError) as err:
-                if not previous_detached:
+                if previous_controller is None or connections.controller is not None:
                     raise
                 # Save the disconnected state before reporting the replacement failure.
                 replacement_error = err
@@ -1133,7 +1209,25 @@ async def connect_controller(controller_connection: ControllerConnection) -> Non
                 await _CONTROL_STATE.reset_controller(controller, controller_connection)
         if replacement_error is not None:
             raise replacement_error
-        _log_connection_outcome(f'Power controller connection: {connection_info}')
+
+    async with _prepare_delegate(close_unmanaged_controller):
+        connection_info = json.dumps(controller.get_connection_info())
+        installation = asyncio.create_task(install())
+        try:
+            await asyncio.shield(installation)
+        except asyncio.CancelledError as cancellation:
+            # A request waiting to install can still be withdrawn. Once it
+            # takes ownership, wait for the consistent state to be saved.
+            if not managed:
+                installation.cancel()
+            try:
+                await _await_task_completion(installation)
+            except asyncio.CancelledError:
+                pass
+            except Exception as installation_error:
+                raise cancellation from installation_error
+            raise
+    _log_connection_outcome(f'Power controller connection: {connection_info}')
 
 
 async def disconnect_controller() -> None:
@@ -1147,15 +1241,39 @@ async def disconnect_controller() -> None:
         ControlLoopError: If the power controller cannot be disconnected.
     """
     with _report_connection_errors('disconnect', 'power controller'):
+        close_error: Exception | asyncio.CancelledError | None = None
         async with _persist_settings_change() as connections:
+            connections.controller_generation += 1
             controller = connections.controller
             if controller is not None:
-                await controller.close()
-                await _CONTROL_STATE.reset_controller(None, None)
-            await _REGISTERS.update_controller(None)
+                close = asyncio.create_task(_close_and_detach_controller(connections, controller))
+                try:
+                    await _await_task_completion(close)
+                except (Exception, asyncio.CancelledError) as err:
+                    if connections.controller is not None:
+                        raise
+                    # Save the disconnected state before reporting the close failure.
+                    close_error = err
+            else:
+                await _REGISTERS.update_controller(None)
+        if close_error is not None:
+            raise close_error
         _log_connection_outcome(
             'Power controller disconnected' if controller is not None else 'Power controller already disconnected',
         )
+
+
+async def _close_managed_controller(connections: _ConnectionsState, controller: PowerController) -> None:
+    reference = _retire_register_connection(connections, controller)
+    await _close_register_connection(reference, controller.close)
+
+
+async def _close_and_detach_controller(connections: _ConnectionsState, controller: PowerController) -> None:
+    try:
+        await _close_managed_controller(connections, controller)
+    finally:
+        await _CONTROL_STATE.reset_controller(None, None)
+        await _REGISTERS.update_controller(None)
 
 
 async def connect_pricer(pricer_connection: PricerConnection) -> None:
@@ -1272,9 +1390,19 @@ async def connect_consumer(name: str, consumer_connection: ConsumerConnection) -
                     settings = proposed.model_copy(deep=True)
 
                 # Once started, the manager owns the worker and delegate.
-                new_manager = PowerConsumerManager(consumer, on_read_complete=partial(state.report_consumer_read, name))
+                register_connection = _BANK_MANAGER.open_connection()
+                new_manager = PowerConsumerManager(
+                    consumer=consumer,
+                    on_read_complete=partial(state.report_consumer_read, name),
+                    close_delegate=partial(_close_register_connection, register_connection, consumer.close),
+                )
                 close_prepared = new_manager.close
-                _REGISTERS.update_consumers(connections.consumers | {name: new_manager})
+                connections.register_connections[new_manager] = register_connection
+                try:
+                    _REGISTERS.update_consumers(connections.consumers | {name: new_manager})
+                except Exception:
+                    _retire_register_connection(connections, new_manager)
+                    raise
                 state.reset_consumer(name, new_manager, consumer_connection)
 
                 if settings_path is not None and settings is not None:
@@ -1338,6 +1466,7 @@ def _start_consumer_disconnect(
     The caller must hold the connections lock.
     """
     consumer = connections.consumers[name]
+    _retire_register_connection(connections, consumer)
     consumer.begin_close()
     _CONTROL_STATE.reset_consumer(name, None, None, keep_settings=not save_settings)
     closing = asyncio.create_task(_finish_consumer_disconnect(name, consumer, save_settings=save_settings))
@@ -1545,6 +1674,8 @@ async def _prepare_control_loop_cleanup(
     state = _CONTROL_STATE
     async with _connections_state() as connections:
         connections.shutting_down = True
+        connections.controller_generation += 1
+        preparing_controllers = tuple(connections.preparing_controllers)
 
     connections_released = asyncio.Event()
     settings_save: asyncio.Task[None] | None = None
@@ -1564,9 +1695,11 @@ async def _prepare_control_loop_cleanup(
             })
             connections.consumers_settings.clear()
             controller, pricer, forecaster = connections.controller, connections.pricer, connections.forecaster
+            controller_register_connection = None
             # A replacement may have temporarily detached the pool.
             close_database = connections.database_connections is not None or state.database_lifecycle_lock.locked()
             if controller is not None:
+                controller_register_connection = _retire_register_connection(connections, controller)
                 await state.reset_controller(None, None)
                 await _REGISTERS.update_controller(None)
             if pricer is not None:
@@ -1575,12 +1708,16 @@ async def _prepare_control_loop_cleanup(
                 await state.reset_forecaster(None, None)
 
         connections_released.set()
-        resources = {
-            'power controller': controller, 'power pricer': pricer, 'solar forecaster': forecaster,
-        }
+        closes.update({
+            f'controller discovery {index}': _cancel_controller_preparation(task)
+            for index, task in enumerate(preparing_controllers, 1)
+        })
+        resources = {'power pricer': pricer, 'solar forecaster': forecaster}
         closes.update({
             name: resource.close() for name, resource in resources.items() if resource is not None
         })
+        if controller is not None:
+            closes['power controller'] = _close_register_connection(controller_register_connection, controller.close)
         if close_database:
             closes['database pool'] = _shutdown_database_pool(state)
         if database_task is not None:
@@ -1596,6 +1733,19 @@ async def _prepare_control_loop_cleanup(
         finally:
             async with _connections_state() as connections:
                 connections.shutting_down = False
+
+
+async def _cancel_controller_preparation(task: asyncio.Task[None]) -> None:
+    """
+    Request cancellation once and shield preparation from cancellation of its waiters.
+    """
+    if not task.done() and not task.cancelling():
+        task.cancel()
+    try:
+        await asyncio.shield(task)
+    except asyncio.CancelledError:
+        if not task.cancelled():
+            raise
 
 
 async def _shutdown_database_pool(state: _ControlState) -> None:
@@ -1985,6 +2135,32 @@ async def _apply_inverter_policy(control_mode: ControlMode, pricer_available: bo
         control_mode.inverter_mode = InverterMode.ENABLE
 
 
+async def _run_controller_command(
+        controller: PowerController, command: Coroutine[Any, Any, None],
+) -> None:
+    """
+    Let an active Modbus command finish before propagating caller cancellation.
+    """
+    if not isinstance(controller, ModbusPowerController):
+        await command
+        return
+
+    task = asyncio.create_task(command)
+    try:
+        await asyncio.shield(task)
+    except asyncio.CancelledError:
+        while not task.done():
+            try:
+                await asyncio.wait((task,))
+            except asyncio.CancelledError:
+                continue
+        if not task.cancelled() and (command_error := task.exception()) is not None:
+            _log_connection_outcome(
+                f'Modbus controller command failed after cancellation: {command_error!r}', failed=True,
+            )
+        raise
+
+
 async def _execute_battery_mode(
         state: _ControlState,
         prev_state: _PrevControl,
@@ -1999,17 +2175,17 @@ async def _execute_battery_mode(
         try:
             match requested_mode.battery_mode:
                 case BatteryMode.ENABLE:
-                    await power_controller.enable_battery()
+                    await _run_controller_command(power_controller, power_controller.enable_battery())
                 case BatteryMode.DISABLE:
-                    await power_controller.disable_battery()
+                    await _run_controller_command(power_controller, power_controller.disable_battery())
                 case BatteryMode.FORCE_CHARGE:
-                    await power_controller.force_charge()
+                    await _run_controller_command(power_controller, power_controller.force_charge())
                 case BatteryMode.FORCE_DISCHARGE:
-                    await power_controller.force_discharge()
+                    await _run_controller_command(power_controller, power_controller.force_discharge())
                 case BatteryMode.CHARGE_ONLY:
-                    await power_controller.charge_only()
+                    await _run_controller_command(power_controller, power_controller.charge_only())
                 case BatteryMode.DISCHARGE_ONLY:
-                    await power_controller.discharge_only()
+                    await _run_controller_command(power_controller, power_controller.discharge_only())
         except Exception:
             # A partial write can leave hardware state unknown. Reconciliation
             # is required before attempting an automatic retry.
@@ -2037,7 +2213,7 @@ async def _execute_inverter_mode(
     inverter_mode_changed: bool = requested_mode.inverter_mode != prev_state.control_mode.inverter_mode
     if inverter_mode_changed and requested_mode.inverter_mode == InverterMode.ENABLE:
         try:
-            await power_controller.enable_inverter()
+            await _run_controller_command(power_controller, power_controller.enable_inverter())
         except Exception:
             prev_state.inverter_commanded_mode = InverterMode.UNKNOWN
             prev_state.failed_inverter_mode = requested_mode.inverter_mode
@@ -2058,14 +2234,20 @@ async def _execute_inverter_mode(
     try:
         match requested_mode.inverter_mode:
             case InverterMode.DISABLE:
-                await power_controller.disable_inverter(change_duration=Constants.CONTROL_DURATION)
+                await _run_controller_command(
+                    power_controller, power_controller.disable_inverter(change_duration=Constants.CONTROL_DURATION),
+                )
             case InverterMode.FIXED_LIMIT:
-                await power_controller.fixed_limit(
-                    requested_mode.fixed_limit_pct,
-                    change_duration=Constants.CONTROL_DURATION,
+                await _run_controller_command(
+                    power_controller,
+                    power_controller.fixed_limit(
+                        requested_mode.fixed_limit_pct, change_duration=Constants.CONTROL_DURATION,
+                    ),
                 )
             case InverterMode.ZERO_EXPORT:
-                await power_controller.zero_export(change_duration=Constants.CONTROL_DURATION)
+                await _run_controller_command(
+                    power_controller, power_controller.zero_export(change_duration=Constants.CONTROL_DURATION),
+                )
             case _:
                 return
     except Exception:
@@ -2130,7 +2312,7 @@ def _connect_dummy_solar_forecaster(forecaster_connection: DummySolarForecasterC
     )
 
 
-def _connect_modbus(controller_connection: ModbusControllerConnection) -> PowerController:
+async def _connect_modbus(controller_connection: ModbusControllerConnection) -> PowerController:
     """
     Establish a power controller modbus connection to the inverter.
 
@@ -2139,51 +2321,60 @@ def _connect_modbus(controller_connection: ModbusControllerConnection) -> PowerC
     Raises:
         ControlLoopError: a connection cannot be established.
     """
-    addresses: list[ResolvedAddress] = resolve_addresses(split_addresses(controller_connection.address))
+    addresses: list[ResolvedAddress] = await asyncio.to_thread(
+        resolve_addresses, split_addresses(controller_connection.address),
+    )
     if len(addresses) == 0:
         raise ControlLoopError('no controller address provided')
 
-    # get ModbusTcpClient objects
-    clients: list[ModbusTcpClient] = []  # coindexed with address
-    errors: list[JSONDict] = []
-    for address in addresses:
-        client: ModbusTcpClient | None = None
-        try:
-            client: ModbusTcpClient = ModbusTcpClient(address.ip_address)
-            if not client.connect():
-                raise ConnectionError('Modbus TCP connection failed')
-            clients.append(client)
-        except Exception as err:
-            if client is not None:
-                client.close()
-            errors.append({
-                'host': address.ip_address,
-                'mac_address': address.mac_address,
-                'error': str(err),
-            })
-    # Fail if there are any errors
-    if len(errors) > 0:
-        for client in clients:
-            client.close()
-        raise ControlLoopError('could not connect Modbus TCP client', errors=errors)
+    connections: dict[str, ModbusConnection] = {}
+    try:
+        errors: list[JSONDict] = []
+        for address in addresses:
+            host = address.ip_address
+            if host in connections:
+                continue
+            try:
+                connection = ModbusConnection(AsyncModbusTcpClient(host))
+                connections[host] = connection
+                if not await connection.connect():
+                    raise ConnectionError('Modbus TCP connection failed')
+            except Exception as err:
+                errors.append({'host': host, 'mac_address': address.mac_address, 'error': str(err)})
+        if errors:
+            raise ControlLoopError('could not connect Modbus TCP client', errors=errors)
+        return await _discover_modbus_controller(
+            controller_connection, addresses, [connections[address.ip_address] for address in addresses],
+        )
+    except (Exception, asyncio.CancelledError) as err:
+        results = await asyncio.gather(*(connection.close() for connection in connections.values()),
+                                       return_exceptions=True)
+        for result in results:
+            if isinstance(result, BaseException):
+                err.add_note(f'Failed to close prepared Modbus connection: {result!r}')
+        raise
 
-    # Configure power controller
-    master_client: ModbusTcpClient = clients[0]
-    slave_clients: list[ModbusTcpClient] = clients[1:]
+
+async def _discover_modbus_controller(
+        controller_connection: ModbusControllerConnection,
+        addresses: Sequence[ResolvedAddress],
+        connections: Sequence[ModbusConnection],
+) -> ModbusPowerController:
+    master, *slaves = connections
     devices: dict[str, ModbusDevice] = {
-        'master': ModbusDevice(master_client, controller_connection.master_device_id),
+        'master': ModbusDevice(master, controller_connection.master_device_id),
     }
     slave_names: list[str]
-    if len(slave_clients) == 1:
+    if len(slaves) == 1:
         slave_names = ['slave']
-        devices['slave'] = ModbusDevice(slave_clients[0], controller_connection.slave_device_id)
+        devices['slave'] = ModbusDevice(slaves[0], controller_connection.slave_device_id)
     else:
         slave_names = []
-        for slave_id, slave_client in enumerate(slave_clients, start=1):
+        for slave_id, slave_connection in enumerate(slaves, start=1):
             name = f'slave_{slave_id}'
             slave_names.append(name)
-            devices[name] = ModbusDevice(slave_client, controller_connection.slave_device_id)
-    devices['meter'] = ModbusDevice(master_client, controller_connection.meter_device_id)
+            devices[name] = ModbusDevice(slave_connection, controller_connection.slave_device_id)
+    devices['meter'] = ModbusDevice(master, controller_connection.meter_device_id)
 
     mac_addr_lookup: dict[str, str] = {
         address.ip_address: address.mac_address
@@ -2191,7 +2382,7 @@ def _connect_modbus(controller_connection: ModbusControllerConnection) -> PowerC
     }
 
     controller = ModbusPowerController(
-        Modbus(devices),
+        await Modbus.create(devices),
         master='master',
         meter='meter',
         slaves=slave_names,
@@ -2538,4 +2729,10 @@ def _load_settings(settings_path: Path) -> Settings | None:
 
 # Initialise global state after the cache delegates have been defined.
 _CONTROL_STATE: _ControlState = _ControlState()
-_REGISTERS = RegisterManager(build_control_registers(_CONTROL_STATE.control), get_power_status, get_price_now)
+_BANK_MANAGER = _BankManager()
+_REGISTERS = RegisterManager(
+    control_registers=build_control_registers(_CONTROL_STATE.control),
+    get_power_status=get_power_status,
+    get_price_now=get_price_now,
+    publish=_publish_register_bank,
+)

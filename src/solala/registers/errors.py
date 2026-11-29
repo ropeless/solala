@@ -17,6 +17,16 @@ class RegisterValueUnavailable(RuntimeError):
     """
 
 
+class RegisterWriteError(RuntimeError):
+    """
+    Report an unsuccessful or unconfirmed write with operation diagnostics.
+    """
+
+    def __init__(self, message: str, diagnostics: tuple[str, ...] = ()) -> None:
+        super().__init__(message)
+        self.diagnostics = diagnostics
+
+
 class RegisterConstraintError(ValueError):
     """
     Report the proposed value and the constraint that rejected it.

@@ -5,7 +5,7 @@ from inspect import isawaitable
 from typing import final
 
 from solala.registers.errors import ReadOnlyError, RegisterConstraintError
-from solala.registers.register_constraint import RegisterConstraint
+from solala.registers.register_constraint import EnumeratedRegisterConstraint, RegisterConstraint
 from solala.registers.types import ALL_REGISTER_TYPES, RegisterType, RegisterValue, check_type, value_okay
 
 
@@ -85,12 +85,15 @@ class WritableRegister(Register):
 
         Raises:
             TypeError: If a constraint does not support the declared register type.
+            ValueError: If more than one enumerated constraint is supplied.
         """
         super().__init__(register_type)
         self._constraints = tuple(constraints)
         for constraint in self._constraints:
             if register_type not in constraint.supported_types:
                 raise TypeError(f'Constraint {constraint.description!r} does not support {register_type.__name__} registers')
+        if sum(isinstance(constraint, EnumeratedRegisterConstraint) for constraint in self._constraints) > 1:
+            raise ValueError('A register can have at most one enumerated constraint')
 
     @property
     @final
@@ -112,13 +115,16 @@ class WritableRegister(Register):
             TypeError: If the value is not of the expected type.
             RegisterConstraintError: If a constraint rejects the value.
         """
-        self._validate_write(value)
+        self.validate_write(value)
         await self._set(value)
 
     @final
-    def _validate_write(self, value: RegisterValue) -> None:
+    def validate_write(self, value: RegisterValue) -> None:
         """
         Check the register type and constraints without performing I/O.
+        Raises:
+            TypeError: If the value is not of the expected type.
+            RegisterConstraintError: If a constraint rejects the value.
         """
         if not value_okay(value, self.reg_type):
             raise TypeError(f'Expected {self.reg_type}, got {type(value)}')

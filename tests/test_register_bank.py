@@ -7,16 +7,41 @@ from unittest.mock import AsyncMock
 from solala.control.control_register import build_control_registers
 from solala.control.control_settings import ControlSettings, ControlUpdate
 from solala.control.control_mode import BatteryMode, BatteryPolicy, InverterMode, InverterPolicy
+from solala.control.power_consumer_manager import PowerConsumerManager
 from solala.control.register_manager import RegisterManager
+from solala.delegates.power_consumer.dummy_power_consumer.dummy_power_consumer import DummyPowerConsumer
 from solala.registers.errors import RegisterConstraintError
 from solala.registers.register import CallRegister, ConstantRegister
 from solala.registers.register_bank import RegisterBank
 
 
 class RegisterBankTestCase(unittest.IsolatedAsyncioTestCase):
+    async def test_consumer_on_register_uses_the_delegate_switch(self) -> None:
+        delegate = DummyPowerConsumer(on=False)
+        switchable = PowerConsumerManager(consumer=delegate)
+        read_only = PowerConsumerManager(consumer=DummyPowerConsumer(on=True, can_switch=False))
+        self.addAsyncCleanup(switchable.close)
+        self.addAsyncCleanup(read_only.close)
+        manager = RegisterManager(control_registers=RegisterBank({}), get_power_status=AsyncMock(),
+                                  get_price_now=AsyncMock())
+        manager.update_consumers({'switchable': switchable, 'read_only': read_only})
+        bank = manager.get_register_bank()
+
+        switch = bank['status/power/consumer/switchable/on'].as_writable()
+        self.assertIs(switch, delegate.switch_register)
+        self.assertIs(switch, (await delegate.get_registers())['switch'])
+        self.assertIs(await switch.get(), False)
+        await switch.set(True)
+        self.assertIs(await switch.get(), True)
+        self.assertFalse(bank['status/power/consumer/switchable/power'].writable)
+        read_only_switch = bank['status/power/consumer/read_only/on']
+        self.assertFalse(read_only_switch.writable)
+        self.assertIs(await read_only_switch.get(), True)
+
     async def test_charge_price_threshold_registers_keep_their_float_type(self) -> None:
         controls = ControlSettings()
-        manager = RegisterManager(build_control_registers(controls), AsyncMock(), AsyncMock())
+        manager = RegisterManager(control_registers=build_control_registers(controls), get_power_status=AsyncMock(),
+                                  get_price_now=AsyncMock())
         bank = manager.get_register_bank()
         start = bank['status/parameter/start_charge_price_threshold']
         stop = bank['status/parameter/stop_charge_price_threshold']
@@ -39,7 +64,8 @@ class RegisterBankTestCase(unittest.IsolatedAsyncioTestCase):
             battery_policy=BatteryPolicy.CHEAP_CHARGE,
             inverter_policy=InverterPolicy.NEG_FEED_IN_ZERO_EXPORT,
         ))
-        manager = RegisterManager(build_control_registers(controls), AsyncMock(), AsyncMock())
+        manager = RegisterManager(control_registers=build_control_registers(controls), get_power_status=AsyncMock(),
+                                  get_price_now=AsyncMock())
         bank = manager.get_register_bank()
         cases = (
             ('battery/mode', 'ENABLE', dict(battery_mode=BatteryMode.ENABLE, battery_policy=BatteryPolicy.MANUAL)),

@@ -1,8 +1,7 @@
 import math
 from cmath import isfinite
-from collections.abc import Iterable
-from contextlib import contextmanager
-from typing import Iterator
+from collections.abc import AsyncIterator, Iterable
+from contextlib import aclosing, asynccontextmanager
 
 from solala.delegates.power_controller.modbus_power_controller.modbus import (
     Modbus, ModbusDevice, WritableModbusRegister,
@@ -150,7 +149,7 @@ class ModbusPowerController(PowerController):
         device_name: str | None
         device: ModbusDevice
         for device_name, device in modbus.devices().items():
-            host: str = device.client.comm_params.host
+            host: str = device.connection.client.comm_params.host
             device_record: dict[str, JSONValue] = {'host': host}
             if mac_addr_lookup is not None:
                 mac_address: str | None = mac_addr_lookup.get(host)
@@ -178,11 +177,11 @@ class ModbusPowerController(PowerController):
         registers[_INVERTER_LIMIT_NAME] = CallRegister(self.get_inverter_limit, float)
         self._registers: RegisterBank = RegisterBank(registers)
 
-    def connect(self) -> None:
+    async def connect(self) -> None:
         """
         Delegate `connect` to Modbus clients.
         """
-        self._modbus.connect()
+        await self._modbus.connect()
 
     def get_connection_info(self) -> JSONDict:
         return self._connection_info
@@ -194,7 +193,7 @@ class ModbusPowerController(PowerController):
         """
         Delegate `close` to Modbus clients.
         """
-        self._modbus.close()
+        await self._modbus.close()
 
     async def get_registers(self) -> RegisterBank:
         return self._registers
@@ -269,7 +268,7 @@ class ModbusPowerController(PowerController):
     # =================================================
 
     async def enable_battery(self) -> None:
-        with self._log_it('enable_battery'):
+        async with self._write_command('enable_battery'):
             await self._set(self._StorCtl_Mod, 0)
             await self._set(self._InWRte, 100)
             await self._set(self._OutWRte, 100)
@@ -277,7 +276,7 @@ class ModbusPowerController(PowerController):
             await self._set(self._MinRsvPct, self._default_MinRsvPct)
 
     async def disable_battery(self) -> None:
-        with self._log_it('disable_battery'):
+        async with self._write_command('disable_battery'):
             await self._set(self._StorCtl_Mod, 0)  # temporary to avoid any invalid value exception
             await self._set(self._InWRte, 0)
             await self._set(self._OutWRte, 0)
@@ -286,7 +285,7 @@ class ModbusPowerController(PowerController):
             await self._set(self._MinRsvPct, self._default_MinRsvPct)
 
     async def force_charge(self) -> None:
-        with self._log_it('force_charge'):
+        async with self._write_command('force_charge'):
             await self._set(self._StorCtl_Mod, 0)  # temporary to avoid any invalid value exception
             await self._set(self._InWRte, 100)  # ignored
             await self._set(self._OutWRte, -100)  # force charging at the maximum permitted rate
@@ -295,7 +294,7 @@ class ModbusPowerController(PowerController):
             await self._set(self._MinRsvPct, self._default_MinRsvPct)
 
     async def force_discharge(self) -> None:
-        with self._log_it('force_discharge'):
+        async with self._write_command('force_discharge'):
             await self._set(self._StorCtl_Mod, 0)  # temporary to avoid any invalid value exception
             await self._set(self._InWRte, -100)  # force discharging at the maximum permitted rate
             await self._set(self._OutWRte, 100)  # ignored
@@ -304,7 +303,7 @@ class ModbusPowerController(PowerController):
             await self._set(self._MinRsvPct, self._default_MinRsvPct)
 
     async def charge_only(self) -> None:
-        with self._log_it('charge_only'):
+        async with self._write_command('charge_only'):
             await self._set(self._StorCtl_Mod, 0)  # temporary to avoid any invalid value exception
             await self._set(self._InWRte, 100)
             await self._set(self._OutWRte, 0)
@@ -313,7 +312,7 @@ class ModbusPowerController(PowerController):
             await self._set(self._MinRsvPct, self._default_MinRsvPct)
 
     async def discharge_only(self) -> None:
-        with self._log_it('discharge_only'):
+        async with self._write_command('discharge_only'):
             await self._set(self._StorCtl_Mod, 0)  # Temp to avoid any invalid value exception
             await self._set(self._InWRte, 0)
             await self._set(self._OutWRte, 100)
@@ -326,11 +325,11 @@ class ModbusPowerController(PowerController):
     # =================================================
 
     async def enable_inverter(self) -> None:
-        with self._log_it('enable_inverter'):
+        async with self._write_command('enable_inverter'):
             await self._set_power_pct(100, self._default_WMaxLimPct_RvrtTms)
 
     async def disable_inverter(self, *, change_duration: int) -> None:
-        with self._log_it('disable_inverter'):
+        async with self._write_command('disable_inverter'):
             await self._set_power_pct(0, change_duration)
 
     async def fixed_limit(self, pct: float, *, change_duration: int) -> None:
@@ -344,7 +343,7 @@ class ModbusPowerController(PowerController):
         if not 0 <= pct <= 100:
             raise ValueError('Fixed inverter limit must be a finite percentage from 0 to 100')
 
-        with self._log_it(f'fixed_limit {pct}%'):
+        async with self._write_command(f'fixed_limit {pct}%'):
             await self._set_power_pct(pct, change_duration)
 
     async def zero_export(self, *, change_duration: int) -> None:
@@ -358,7 +357,7 @@ class ModbusPowerController(PowerController):
         This method may need to be called repeatedly as consumption changes
         or the inverter setting reverts after the requested duration.
         """
-        with self._log_it('zero_export'):
+        async with self._write_command('zero_export'):
             cur_pct: float = await self._get_power_limit()
             LOGGER.info(f'Current inverter power limit: {cur_pct!r}%')
             if not math.isfinite(cur_pct):
@@ -497,22 +496,23 @@ class ModbusPowerController(PowerController):
             for limit, active, capacity in zip(power_limits, enabled, capacities)
         )
 
-    @contextmanager
-    def _log_it(self, name: str) -> Iterator[None]:
+    @asynccontextmanager
+    async def _write_command(self, name: str) -> AsyncIterator[None]:
         """
-        Enable register-operation logging for the duration of the context.
+        Reserve the connections and log the command through completion.
 
         Args:
             name: Name of the operation to include in the log messages.
         """
-        LOGGER.info(f'{_START} {name}')
-        try:
-            yield
-        except Exception as err:
-            LOGGER.error(err)
-            raise
-        finally:
-            LOGGER.info(f'{_STOP} {name}')
+        async with self._modbus.command():
+            LOGGER.info(f'{_START} {name}')
+            try:
+                yield
+            except Exception as err:
+                LOGGER.error(err)
+                raise
+            finally:
+                LOGGER.info(f'{_STOP} {name}')
 
     async def _set_power_pct(
             self,
@@ -559,13 +559,12 @@ class ModbusPowerController(PowerController):
         register = self._modbus[name].as_writable()
         assert isinstance(register, WritableModbusRegister)
 
-        message: str
-        error: bool
-        for message, error in register.set_verified(value, force):
-            if error:
-                LOGGER.error(f'SET {name}: {message}')
-            else:
-                LOGGER.info(f'SET {name}: {message}')
+        async with aclosing(register.set_verified(value, force)) as results:
+            async for message, error in results:
+                if error:
+                    LOGGER.error(f'SET {name}: {message}')
+                else:
+                    LOGGER.info(f'SET {name}: {message}')
 
     async def _get(self, name: str) -> int | float:
         """

@@ -7,8 +7,13 @@ from solala.control.control_health import Severity
 from solala.control.control_loop_error import ControlLoopError
 from solala.control.power_consumer_manager import PowerConsumerManager
 from solala.delegates.power_consumer.consumer_status import ConsumerStatus
+from solala.registers.register import ConstantRegister
 from solala.registers.register_bank import EMPTY_REGISTER_BANK, RegisterBank
 from solala.settings import DummyConsumerConnection
+
+
+def _mock_consumer() -> AsyncMock:
+    return AsyncMock(switch_register=ConstantRegister(False))
 
 
 class ConsumerStatusIsolationTestCase(unittest.IsolatedAsyncioTestCase):
@@ -55,12 +60,12 @@ class ConsumerStatusIsolationTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.state.health.get_issues(), ())
 
     async def test_cold_consumer_runs_no_io_until_a_client_requests_it(self) -> None:
-        delegate = AsyncMock()
+        delegate = _mock_consumer()
         delegate.get_registers.return_value = RegisterBank({})
         delegate.get_status.return_value = ConsumerStatus(
             on=True, power=120.0, voltage=240.0, current=0.5, accumulated_energy=None,
         )
-        manager = PowerConsumerManager(delegate)
+        manager = PowerConsumerManager(consumer=delegate)
         try:
             await asyncio.sleep(0)
             delegate.get_registers.assert_not_awaited()
@@ -91,14 +96,16 @@ class ConsumerStatusIsolationTestCase(unittest.IsolatedAsyncioTestCase):
             await control_loop.get_consumers_status()
 
     async def test_bank_lookup_observes_discovery_without_requesting_it(self) -> None:
-        old_delegate = AsyncMock()
+        old_delegate = _mock_consumer()
         old_delegate.get_registers.return_value = RegisterBank({'old': 1})
-        new_delegate = AsyncMock()
+        new_delegate = _mock_consumer()
         new_delegate.get_registers.return_value = RegisterBank({'new': 2})
-        old = PowerConsumerManager(old_delegate)
-        new = PowerConsumerManager(new_delegate)
+        old = PowerConsumerManager(consumer=old_delegate)
+        new = PowerConsumerManager(consumer=new_delegate)
         registers = control_loop.RegisterManager(
-            EMPTY_REGISTER_BANK, control_loop.get_power_status, control_loop.get_price_now,
+            control_registers=EMPTY_REGISTER_BANK,
+            get_power_status=control_loop.get_power_status,
+            get_price_now=control_loop.get_price_now,
         )
         try:
             registers.update_consumers({'meter': old})
@@ -127,12 +134,12 @@ class ConsumerStatusIsolationTestCase(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(old.close(), new.close())
 
     async def test_failed_reads_retry_only_on_new_demand(self) -> None:
-        delegate = AsyncMock()
+        delegate = _mock_consumer()
         status = ConsumerStatus(on=False, power=0.0, voltage=240.0, current=0.0, accumulated_energy=None)
         bank = RegisterBank({})
         delegate.get_status.side_effect = [ConnectionError('offline'), status]
         delegate.get_registers.side_effect = [ConnectionError('offline'), bank]
-        manager = PowerConsumerManager(delegate)
+        manager = PowerConsumerManager(consumer=delegate)
         try:
             self.assertIsNone(manager.try_get_status())
             manager.request_register_discovery()
@@ -156,7 +163,7 @@ class ConsumerStatusIsolationTestCase(unittest.IsolatedAsyncioTestCase):
         expected = ConsumerStatus(on=True, power=120.0, voltage=240.0, current=0.5, accumulated_energy=None)
         started = asyncio.Event()
         release = asyncio.Event()
-        consumer = AsyncMock()
+        consumer = _mock_consumer()
 
         async def slow_failure() -> ConsumerStatus:
             started.set()
@@ -206,7 +213,7 @@ class ConsumerStatusIsolationTestCase(unittest.IsolatedAsyncioTestCase):
         """
         Removing a consumer must not leave an obsolete health issue.
         """
-        consumer = AsyncMock()
+        consumer = _mock_consumer()
         consumer.get_status.side_effect = ConnectionError('offline')
         consumer.get_registers.side_effect = ConnectionError('discovery failed')
         await self._connect_observed_consumer('meter', consumer)
@@ -244,13 +251,13 @@ class ConsumerStatusIsolationTestCase(unittest.IsolatedAsyncioTestCase):
             await release.wait()
             return expected
 
-        stalled = AsyncMock()
+        stalled = _mock_consumer()
         stalled.get_status.side_effect = stalled_status
-        healthy = AsyncMock()
+        healthy = _mock_consumer()
         healthy.get_status.return_value = expected
         healthy.get_registers.return_value = RegisterBank({'voltage': 240.0})
-        stalled_manager = PowerConsumerManager(stalled)
-        healthy_manager = PowerConsumerManager(healthy)
+        stalled_manager = PowerConsumerManager(consumer=stalled)
+        healthy_manager = PowerConsumerManager(consumer=healthy)
         self.state.connections.consumers.update({'stalled': stalled_manager, 'healthy': healthy_manager})
         with patch.object(control_loop, 'log_error'), patch.object(control_loop, 'log_info'):
             try:
@@ -282,9 +289,9 @@ class ConsumerStatusIsolationTestCase(unittest.IsolatedAsyncioTestCase):
             await release.wait()
             raise ConnectionError('late failure from retired consumer')
 
-        old_delegate = AsyncMock()
+        old_delegate = _mock_consumer()
         old_delegate.get_status.side_effect = stalled_status
-        new_delegate = AsyncMock()
+        new_delegate = _mock_consumer()
         new_delegate.get_connection_info = Mock(return_value={})
         old_manager = await self._connect_observed_consumer('meter', old_delegate)
         close_old = old_manager.close
@@ -345,7 +352,7 @@ class ConsumerStatusIsolationTestCase(unittest.IsolatedAsyncioTestCase):
         config = DummyConsumerConnection()
         for failure_at in ('connection_info', 'registers'):
             with self.subTest(failure_at=failure_at):
-                delegate = AsyncMock()
+                delegate = _mock_consumer()
                 info = Mock(return_value={})
                 delegate.get_connection_info = info
                 update = Mock()
@@ -380,9 +387,9 @@ class ConsumerStatusIsolationTestCase(unittest.IsolatedAsyncioTestCase):
             await control_loop.disconnect_consumer('meter')
         info_log.assert_called_once_with("Power consumer 'meter' is already disconnected")
 
-        delegate = AsyncMock()
+        delegate = _mock_consumer()
         delegate.close.side_effect = RuntimeError('close failed')
-        self.state.reset_consumer('meter', PowerConsumerManager(delegate), DummyConsumerConnection())
+        self.state.reset_consumer('meter', PowerConsumerManager(consumer=delegate), DummyConsumerConnection())
         with (
             patch.object(control_loop, '_REGISTERS'),
             patch.object(control_loop, 'log_error') as error_log,

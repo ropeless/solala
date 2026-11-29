@@ -149,7 +149,7 @@ class TuyaCloudPowerConsumer(PowerConsumer):
                     registers: dict[str, Register] = {}
                     async for key, reg_type in self._get_register_keys():
                         registers[key] = CallRegister(partial(self._get_register_value, key), reg_type)
-                    registers['switch_1'] = self._switch_register()
+                    registers['switch_1'] = self.switch_register
                     reg_bank = RegisterBank(registers)
                     self._register_bank = reg_bank
         return reg_bank
@@ -191,10 +191,12 @@ class TuyaCloudPowerConsumer(PowerConsumer):
         """
         await self._connect()
         payload = {'commands': [{'code': 'switch_1', 'value': on}]}
-        response = await self._request(self._tuya.post, self._command_url, payload)
-        if not response.get('success', False):
-            raise ConnectionError(response)
-        await self._cache.invalidate()
+        try:
+            response = await self._request(self._tuya.post, self._command_url, payload)
+            if not response.get('success', False):
+                raise ConnectionError(response)
+        finally:
+            await self._cache.invalidate()
 
     def get_connection_info(self) -> JSONDict:
         return self._connection_info

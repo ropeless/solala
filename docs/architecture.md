@@ -27,11 +27,14 @@ used to implement them. The main components are:
   without hard-coding register addresses throughout the application.
   Register lookups expose the read interface. Callers use `as_writable()` to
   obtain the write interface. Consumer delegates can include a switch register
-  in their banks using `PowerConsumer._switch_register()`. The helper and the
-  Modbus register factory select writable variants based on the underlying
-  capabilities.
-  Ordinary writes and verified Modbus writes validate the requested value
-  against the declared register type before device I/O.
+  in their banks using the `PowerConsumer.switch_register` property. Consumer
+  switch registers and Modbus registers are writable when their underlying
+  devices support the corresponding writes.
+  Writes validate the requested value against the declared register type
+  before device I/O. `WritableModbusRegister.set()` forces the write even if
+  the value already matches, verifies the readback and logs the diagnostics.
+  Unconfirmed writes raise `RegisterWriteError` with diagnostics for the dialog.
+  Controller commands continue to choose whether to force each verified write.
   Writable registers accept `constraints` at construction and expose them
   as a read-only tuple. An immutable
   `solala.registers.register_constraint.RegisterConstraint` pairs a
@@ -59,8 +62,12 @@ used to implement them. The main components are:
   Use `enum_ints(0, 1)` for plain integer
   choices, `enum_ints_coded(choices)` for labelled integer codes, and
   `enum_strings('auto', 'manual')` for case-sensitive string
-  choices. Descriptions are short statements of the rule and can be reused
-  in GUI labels and validation errors. Pass the desired rules to the writable register, for example
+  choices. These factories return `EnumeratedRegisterConstraint` with ordered
+  `values` and corresponding display `labels`. A writable register can have
+  at most one enumerated constraint alongside its other constraints.
+  Descriptions are short
+  statements of the rule and can be reused in GUI labels and validation errors.
+  Pass the desired rules to the writable register, for example
   `constraints=(PERCENTAGE,)`.
   Modbus register access definitions supply write constraints through the
   keyword-only `writable` argument, for example
@@ -70,6 +77,20 @@ used to implement them. The main components are:
   Application writes go through the writable register interface, which checks
   the declared type and constraints. The low-level Modbus access methods
   retain encoding checks and leave constraint evaluation to that interface.
+  The Registers page and power controller share one asynchronous Modbus TCP
+  client per endpoint. All device IDs on a client share one lock. A verified
+  write holds that lock across its initial read, write, and readback. Controller
+  commands await their register operations in order and retain their force
+  settings. Connection close waits for the active transaction.
+  A controller command reserves its bank's client connections in a consistent
+  order through its final register operation. Each connection lock is
+  reentrant for the task that owns it, so the command directly awaits its
+  register operations in that task. Reads and writes from other tasks wait
+  for the affected connection to be released.
+  If the control loop is cancelled during a Modbus command, it waits for that
+  command to finish before releasing the connections lock and closing the
+  transport. A command failure during that wait is logged before cancellation
+  propagates. This wait precedes the delegate cleanup budget.
   SunSpec model 123 uses non-negative integer seconds for timers, a percentage
   for `WMaxLimPct`, and integer choices for `Conn` and `WMaxLim_Ena`.
   Model 124 uses finite non-negative numbers for `WchaMax`, `WchaGra`, and
@@ -104,6 +125,41 @@ used to implement them. The main components are:
   browser state persistence. Each slide schedules its refresh with its page session.
   Listener failures are logged as refresh errors. A later notification can
   retry, and the control and database loops continue independently.
+
+  The Registers page opens a write dialog from a writable register's pencil.
+  Each pencil carries a page-local token for its register reference. Clicks
+  for references that are no longer writable in the current catalogue are ignored,
+  including when a replacement has the same name.
+  The dialog displays the latest register reading, declared type and applicable
+  constraint descriptions and uses
+  `WritableRegister.validate_write()` to check each edit without device I/O.
+  Numeric input uses the declared numeric type, and string input preserves
+  the entered text. The dialog uses radio buttons for boolean and enumerated
+  registers, showing True and False or the enumeration's own labels.
+  Choices that fail write validation are disabled. The dialog
+  preselects the latest displayed value when it matches an enabled choice.
+  Submitting checks that the register is still current and calls its normal
+  write interface. The page refreshes the register readings after success.
+  After an unconfirmed write, the dialogue retains the proposed value and
+  diagnostics and rereads that register. The managed bank invalidates
+  earlier readings because the device may have applied the write.
+  Consumer switch registers use the same failure path. Delegates invalidate
+  cached switch data after an attempted command even if the response fails.
+
+  The control loop exposes a managed catalogue through
+  `get_register_bank_access()`. `RegisterManager` publishes current register
+  definitions and identifies the connections that own direct device registers.
+  Consumer discovery updates the catalogue when definitions become available.
+  Power and price status registers keep their identities while their backing
+  controller or pricer remains unchanged.
+  Consumer status registers keep theirs while the same consumer manager is connected.
+  Connection teardown retires the affected entries and drains active managed
+  reads and writes before closing the delegate. The Registers page uses the
+  managed catalogue and streams readings through `RegisterBankAccess`.
+  Catalogue changes update the rows immediately. Current readings stay visible
+  while the page waits for fresh readings, including during periodic refreshes.
+  Write dialogs retain the original catalogue reference for validation and
+  submission, so a replacement under the same name cannot receive the write.
 
 - **Configuration** (`src/solala/settings.py`): Defines typed connection and
   application settings, including the selected delegate implementations.
@@ -176,9 +232,18 @@ same validation and accepts saved `UNKNOWN` modes. The saved JSON format is
 unchanged. A failed mode can appear as `UNKNOWN` in a later snapshot, and
 reporting the failure alone does not queue a save.
 Successful replacement writes the replacement once. Explicit disconnect saves
-the disconnected configuration. If replacement register discovery fails after
-the old controller is detached, the recovery path also saves the disconnected
-state through the worker thread before reporting the replacement failure.
+the disconnected configuration. Controller connection and Modbus discovery run
+outside the connections lock, so the current controller can keep running while a
+replacement is prepared. Installation rechecks the request generation under the
+lock and closes a prepared controller superseded by another connection request,
+disconnect, or shutdown.
+Once installation starts changing active state, cancellation waits for the mode
+reset, status cache invalidation, and settings save to finish.
+If closing a controller fails during disconnect or replacement, the control
+loop still detaches it, removes its registers, and
+saves the disconnected state before reporting the close error. If replacement
+register discovery fails after the old controller is detached, the recovery path
+also saves the disconnected state before reporting the replacement failure.
 
 Database connection changes queue the settings snapshot after draining the old
 pool. The database lifecycle lock serializes pool changes through capture and
@@ -198,8 +263,11 @@ and manager close.
 Shutdown captures pending explicit removals before disabling persistence and
 detaching the remaining delegates. Settings writes run outside the connections
 lock and may overlap resource cleanup. The deadline limits the wait for
-resource cleanup. Shutdown waits for pending settings writes before returning,
-even if that deadline expires.
+resource cleanup, including cancellation of pending controller discovery outside
+the connections lock. The connection caller and shutdown share one cancellation
+request so overlapping cancellations let discovery finish closing its clients.
+Shutdown waits for pending settings writes before returning, even if that
+deadline expires.
 
 ### Runtime and data flow
 
@@ -249,11 +317,13 @@ including Tesla's local telemetry, a numeric sample declares a float register
 that can read integers and floats without converting them.
 Register bank lookups use published definitions and reuse the combined bank
 until a delegate changes or publishes its definitions.
-When a consumer has no status reading available, its status registers raise
-`solala.registers.errors.RegisterValueUnavailable`. The Registers page displays
-those names without
-values or tracebacks. Consumer health reporting logs completed device
-failures and recoveries.
+The `status/power/consumer/{name}/on` entry uses the delegate's switch
+register, independently of device register discovery. It reads the switch
+through the delegate and supports writes when the delegate can switch.
+Other consumer status registers use the manager's cached reading. If no
+reading is available, they raise `solala.registers.errors.RegisterValueUnavailable`
+and the Registers page displays their names without values or tracebacks.
+Consumer health reporting logs completed device failures and recoveries.
 
 #### Consumer workers
 

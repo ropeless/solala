@@ -1,12 +1,16 @@
-from pymodbus.client import ModbusTcpClient
+import asyncio
+from contextlib import AsyncExitStack
+
+from pymodbus.client import AsyncModbusTcpClient
 
 from solala.utils.local_config_help import config
 from solala.delegates.power_controller.modbus_power_controller.modbus import Modbus, ModbusDevice, ModbusDevices
+from solala.delegates.power_controller.modbus_power_controller.modbus_register_access import ModbusConnection
 
 
-def main() -> None:
-    master = ModbusTcpClient(config.MASTER_INVERTER_ADDR)
-    slave = ModbusTcpClient(config.SLAVE_INVERTER_ADDR)
+async def main() -> None:
+    master = ModbusConnection(AsyncModbusTcpClient(config.MASTER_INVERTER_ADDR))
+    slave = ModbusConnection(AsyncModbusTcpClient(config.SLAVE_INVERTER_ADDR))
 
     devices: ModbusDevices = {
         'master': ModbusDevice(master, 1),
@@ -14,27 +18,36 @@ def main() -> None:
         'meter': ModbusDevice(master, 200),
     }
 
-    with Modbus(devices) as modbus:
-        show_all(modbus)
-        # sum_power(modbus)
-        # show_one(modbus, 'master/W')
+    async with AsyncExitStack() as stack:
+        for connection in (master, slave):
+            stack.push_async_callback(connection.close)
+            if not await connection.connect():
+                raise ConnectionError('Modbus TCP connection failed')
+        modbus = await Modbus.create(devices)
+        await show_all(modbus)
+        # await sum_power(modbus)
+        # await show_one(modbus, 'master/W')
 
 
-def show_all(modbus):
-    for register, value in modbus.items():
+async def show_all(modbus: Modbus) -> None:
+    for register, entry in modbus.items():
+        value = await entry.get()
         print(f'{register}: {value!r}')
 
 
-def show_one(modbus, param):
-    print(param, modbus[param])
+async def show_one(modbus: Modbus, param: str) -> None:
+    print(param, await modbus[param].get())
 
 
-def sum_power(modbus):
+async def sum_power(modbus: Modbus) -> None:
     x = 0
     y = 0
     z = 0
     a = 0
-    for register, value in modbus.items():
+    for register, entry in modbus.items():
+        value = await entry.get()
+        if not isinstance(value, (float, int)):
+            continue
         if register.endswith('1/DCW') or register.endswith('2/DCW'):
             print(f'{register} = {value!r}')
             x += value
@@ -55,4 +68,4 @@ def sum_power(modbus):
 
 
 if __name__ == '__main__':
-    main()
+    asyncio.run(main())

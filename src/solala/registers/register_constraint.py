@@ -23,8 +23,14 @@ class RegisterConstraint:
     supported_types: tuple[RegisterType, ...] = ALL_REGISTER_TYPES
 
 
-def _is_whole_number(value: RegisterValue) -> bool:
-    return cast(int | float, value) % 1 == 0
+@dataclass(frozen=True)
+class EnumeratedRegisterConstraint(RegisterConstraint):
+    """
+    Expose allowed values and corresponding display labels in choice order.
+    """
+
+    values: tuple[RegisterValue, ...] = ()
+    labels: tuple[str, ...] = ()
 
 
 POSITIVE_INTEGER = RegisterConstraint(
@@ -58,7 +64,7 @@ SIGNED_PERCENTAGE = RegisterConstraint(
 )
 
 
-def enum_ints(*choices: int) -> RegisterConstraint:
+def enum_ints(*choices: int) -> EnumeratedRegisterConstraint:
     """
     Accept exactly one of the given integers.
 
@@ -67,16 +73,17 @@ def enum_ints(*choices: int) -> RegisterConstraint:
     """
     if len(choices) == 0:
         raise ValueError('At least one integer choice is required')
-    labels = ', '.join(str(choice) for choice in choices)
-    description = f'Allowed integers ({labels})'
-    return RegisterConstraint(
-        description=description,
+    labels = tuple(str(choice) for choice in choices)
+    return EnumeratedRegisterConstraint(
+        description=f'Allowed integers: {", ".join(labels)}',
         accepts=lambda value: value in choices,
         supported_types=NUMERIC_REGISTER_TYPES,
+        values=choices,
+        labels=labels,
     )
 
 
-def enum_ints_coded(choices: dict[str, int]) -> RegisterConstraint:
+def enum_ints_coded(choices: dict[str, int]) -> EnumeratedRegisterConstraint:
     """
     Accept an integer code from a snapshot of the supplied labels and codes.
 
@@ -86,17 +93,20 @@ def enum_ints_coded(choices: dict[str, int]) -> RegisterConstraint:
     labelled_codes = tuple(choices.items())
     if len(labelled_codes) == 0:
         raise ValueError('At least one integer choice is required')
-    labels = ', '.join(f'{label}: {code}' for label, code in labelled_codes)
-    codes = frozenset(code for _, code in labelled_codes)
-    description = f'Allowed integers ({labels})'
-    return RegisterConstraint(
-        description=description,
+    entries = ', '.join(f'{code} ({label})' for label, code in labelled_codes)
+    labels = tuple(f'{code}: {label}' for label, code in labelled_codes)
+    values = tuple(code for _, code in labelled_codes)
+    codes = frozenset(values)
+    return EnumeratedRegisterConstraint(
+        description=f'Allowed integers: {entries}',
         accepts=lambda value: value in codes,
         supported_types=NUMERIC_REGISTER_TYPES,
+        values=values,
+        labels=labels,
     )
 
 
-def enum_strings(*choices: str) -> RegisterConstraint:
+def enum_strings(*choices: str) -> EnumeratedRegisterConstraint:
     """
     Accept exactly one of the given case-sensitive string choices.
 
@@ -105,9 +115,15 @@ def enum_strings(*choices: str) -> RegisterConstraint:
     """
     if len(choices) == 0:
         raise ValueError('At least one string choice is required')
-    labels = ', '.join(repr(choice) for choice in choices)
-    return RegisterConstraint(
-        description=f'Allowed strings ({labels})',
+    entries = ', '.join(repr(choice) for choice in choices)
+    return EnumeratedRegisterConstraint(
+        description=f'Allowed strings: {entries}',
         accepts=lambda value: value in choices,
         supported_types=(str,),
+        values=choices,
+        labels=choices,
     )
+
+
+def _is_whole_number(value: RegisterValue) -> bool:
+    return cast(int | float, value) % 1 == 0

@@ -7,6 +7,7 @@ from solala.control import control_loop
 from solala.delegates.power_consumer.dummy_power_consumer.dummy_power_consumer import DummyPowerConsumer
 from solala.delegates.power_consumer.tuya_cloud_power_consumer.tuya_cloud_power_consumer import TuyaCloudPowerConsumer
 from solala.registers.errors import ReadOnlyError
+from solala.registers.register import ConstantRegister
 from solala.registers.register_bank import EMPTY_REGISTER_BANK
 from solala.settings import (
     DummyConsumerConnection, MatterConnection, TeslaWallConnectorConnection, TuyaCloudConnection, TuyaLocalConnection,
@@ -119,6 +120,7 @@ class PowerConsumerContractTestCase(unittest.IsolatedAsyncioTestCase):
         ):
             factory.return_value.get_connection_info.return_value = {}
             factory.return_value.get_registers.return_value = EMPTY_REGISTER_BANK
+            factory.return_value.switch_register = ConstantRegister(False)
             try:
                 await control_loop.connect_consumer('plug', config)
             finally:

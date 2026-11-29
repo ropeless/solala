@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import math
 import unittest
@@ -5,17 +6,17 @@ import unittest
 from collections.abc import Callable
 from unittest.mock import AsyncMock, Mock, call, patch
 
-from solala.delegates.power_controller.modbus_power_controller.modbus import WritableModbusRegister
+from solala.delegates.power_controller.modbus_power_controller.modbus import Modbus, ModbusDevice, WritableModbusRegister
 from solala.delegates.power_controller.modbus_power_controller.modbus_power_controller import ModbusPowerController
 from solala.delegates.power_controller.modbus_power_controller.modbus_register_access import (
-    RegisterContext, scaled_uint16, uint16,
+    ModbusConnection, RegisterContext, scaled_uint16, uint16,
 )
 
 from solala.registers.register import CallRegister, Register
-from solala.registers.register_bank import RegisterBank
+from solala.registers.bank_manager import BankManager
 from solala.registers.register_constraint import NON_NEGATIVE_INTEGER, PERCENTAGE
 from solala.registers.types import RegisterValue
-from solala.logger import LOGGER
+from solala.logger import SOLALA_LOG_NAME
 
 
 class _WritableRegister(WritableModbusRegister):
@@ -25,9 +26,9 @@ class _WritableRegister(WritableModbusRegister):
             write: Callable[[RegisterValue], None],
     ) -> None:
         access = uint16(addr=10, writable=(NON_NEGATIVE_INTEGER,))
-        access.get = Mock(side_effect=lambda context: read())
-        access.set = Mock(side_effect=lambda context, value: write(value))
-        super().__init__(access, Mock(spec=RegisterContext))
+        access._get = AsyncMock(side_effect=lambda context: read())
+        access._set = AsyncMock(side_effect=lambda context, value: write(value))
+        super().__init__(access, RegisterContext(ModbusConnection(Mock()), 1, 123, 0))
 
 
 class ModbusPowerControllerTestCase(unittest.IsolatedAsyncioTestCase):
@@ -39,19 +40,16 @@ class ModbusPowerControllerTestCase(unittest.IsolatedAsyncioTestCase):
         """
         Suppress routine Solala logging without changing other test output.
         """
-        handlers = patch.object(LOGGER, 'handlers', [logging.NullHandler()])
-        propagation = patch.object(LOGGER, 'propagate', False)
-        handlers.start()
-        propagation.start()
-        self.addCleanup(propagation.stop)
-        self.addCleanup(handlers.stop)
+        logger = logging.getLogger(SOLALA_LOG_NAME)
+        self.enterContext(patch.object(logger, 'handlers', [logging.NullHandler()]))
+        self.enterContext(patch.object(logger, 'propagate', False))
 
     @staticmethod
     def make_controller(registers: dict[str, Register]) -> ModbusPowerController:
         # These tests exercise register operations without the hardware-dependent
         # constructor, which normally discovers devices and their Modbus models.
         controller = object.__new__(ModbusPowerController)
-        controller._modbus = RegisterBank(registers)
+        controller._modbus = Modbus({}, registers, ())
         return controller
 
     async def test_set_rejects_nonfinite_requests_before_read_or_write(self) -> None:
@@ -61,7 +59,7 @@ class ModbusPowerControllerTestCase(unittest.IsolatedAsyncioTestCase):
             calls.append('read')
             return 5
 
-        def write(value: RegisterValue) -> None:
+        def write(_value: RegisterValue) -> None:
             calls.append('write')
 
         controller = self.make_controller({'r': _WritableRegister(read, write)})
@@ -92,7 +90,7 @@ class ModbusPowerControllerTestCase(unittest.IsolatedAsyncioTestCase):
         def read() -> float:
             return 1
 
-        def write(value: RegisterValue) -> None:
+        def write(_value: RegisterValue) -> None:
             raise failure
 
         controller = self.make_controller({'r': _WritableRegister(read, write)})
@@ -110,7 +108,7 @@ class ModbusPowerControllerTestCase(unittest.IsolatedAsyncioTestCase):
                     reads += 1
                     return 1 if reads == 1 else returned
 
-                def write(value: RegisterValue) -> None:
+                def write(_value: RegisterValue) -> None:
                     pass
 
                 controller = self.make_controller({'r': _WritableRegister(read, write)})
@@ -129,7 +127,7 @@ class ModbusPowerControllerTestCase(unittest.IsolatedAsyncioTestCase):
                 raise failure
             return 1
 
-        def write(value: RegisterValue) -> None:
+        def write(_value: RegisterValue) -> None:
             pass
 
         controller = self.make_controller({'r': _WritableRegister(read, write)})
@@ -194,13 +192,13 @@ class ModbusPowerControllerTestCase(unittest.IsolatedAsyncioTestCase):
         enabled = 0.0
         self.assertEqual(await controller._get_power_limit(), 100.0)
 
-    @staticmethod
+    @classmethod
     def make_zero_export_controller(
-            *, grid_power: float, inverter_power: float = 4000.0,
+            cls, *, grid_power: float, inverter_power: float = 4000.0,
             limit_pct: float = 50.0, capacity: float = 8000.0,
             discharge_power: float = 0.0,
-    ) -> ModbusPowerController:
-        controller = object.__new__(ModbusPowerController)
+    ) -> tuple[ModbusPowerController, AsyncMock, AsyncMock]:
+        controller = cls.make_controller({})
         controller._hunt_history = []
         controller._power_controllers = ['master']
         controller._W = ['master/W']
@@ -210,7 +208,8 @@ class ModbusPowerControllerTestCase(unittest.IsolatedAsyncioTestCase):
         controller._get_inverter_limit_array = AsyncMock(return_value=[capacity])
         controller._get_sum = AsyncMock(return_value=inverter_power)
         controller._is_force_discharge_enabled = AsyncMock(return_value=False)
-        controller._set_power_pct = AsyncMock()
+        set_power_pct = AsyncMock()
+        controller._set_power_pct = set_power_pct
 
         async def get_register(name: str) -> float:
             if name == controller._grid_power:
@@ -219,60 +218,61 @@ class ModbusPowerControllerTestCase(unittest.IsolatedAsyncioTestCase):
                 return discharge_power
             raise AssertionError(f'unexpected register: {name}')
 
-        controller._get = AsyncMock(side_effect=get_register)
-        return controller
+        get = AsyncMock(side_effect=get_register)
+        controller._get = get
+        return controller, set_power_pct, get
 
     async def test_zero_export_exact_method_reduces_limit_on_export(self) -> None:
-        controller = self.make_zero_export_controller(grid_power=-3000.0)
+        controller, set_power_pct, _ = self.make_zero_export_controller(grid_power=-3000.0)
         await controller.zero_export(change_duration=11)
-        controller._set_power_pct.assert_awaited_once_with(12.5, 11)
+        set_power_pct.assert_awaited_once_with(12.5, 11)
         self.assertEqual(controller._hunt_history, [])
 
     async def test_zero_export_exact_method_increases_limit_on_import(self) -> None:
-        controller = self.make_zero_export_controller(grid_power=3000.0)
+        controller, set_power_pct, _ = self.make_zero_export_controller(grid_power=3000.0)
         await controller.zero_export(change_duration=11)
-        controller._set_power_pct.assert_awaited_once_with(87.5, 11)
+        set_power_pct.assert_awaited_once_with(87.5, 11)
 
     async def test_zero_export_hunting_method(self) -> None:
-        controller = self.make_zero_export_controller(grid_power=-800.0)
+        controller, set_power_pct, _ = self.make_zero_export_controller(grid_power=-800.0)
         await controller.zero_export(change_duration=11)
-        controller._set_power_pct.assert_awaited_once_with(49.0, 11)
+        set_power_pct.assert_awaited_once_with(49.0, 11)
         self.assertEqual(controller._hunt_history, [-800.0])
 
     async def test_zero_export_deadband(self) -> None:
-        controller = self.make_zero_export_controller(grid_power=-50.0)
+        controller, set_power_pct, _ = self.make_zero_export_controller(grid_power=-50.0)
         controller._hunt_history = [100.0]
         await controller.zero_export(change_duration=11)
-        controller._set_power_pct.assert_awaited_once_with(50.0, 11)
+        set_power_pct.assert_awaited_once_with(50.0, 11)
         self.assertEqual(controller._hunt_history, [])
 
     async def test_zero_export_accounts_for_battery_discharge(self) -> None:
-        controller = self.make_zero_export_controller(
+        controller, set_power_pct, _ = self.make_zero_export_controller(
             grid_power=-3000.0, inverter_power=3000.0, discharge_power=1000.0,
         )
         await controller.zero_export(change_duration=11)
-        controller._set_power_pct.assert_awaited_once_with(12.5, 11)
+        set_power_pct.assert_awaited_once_with(12.5, 11)
 
     async def test_zero_export_rejects_unavailable_limit_without_writes(self) -> None:
-        controller = self.make_zero_export_controller(grid_power=-3000.0, limit_pct=math.nan)
+        controller, set_power_pct, get = self.make_zero_export_controller(grid_power=-3000.0, limit_pct=math.nan)
         with self.assertRaises(ValueError):
             await controller.zero_export(change_duration=11)
-        controller._set_power_pct.assert_not_awaited()
-        controller._get.assert_not_awaited()
+        set_power_pct.assert_not_awaited()
+        get.assert_not_awaited()
 
     async def test_zero_export_propagates_meter_failure_without_writes(self) -> None:
-        controller = self.make_zero_export_controller(grid_power=-3000.0)
+        controller, set_power_pct, _ = self.make_zero_export_controller(grid_power=-3000.0)
         failure = OSError('meter unavailable')
         controller._get = AsyncMock(side_effect=failure)
         with self.assertRaises(OSError) as caught:
             await controller.zero_export(change_duration=11)
         self.assertIs(caught.exception, failure)
-        controller._set_power_pct.assert_not_awaited()
+        set_power_pct.assert_not_awaited()
 
     async def test_zero_export_propagates_command_failure(self) -> None:
-        controller = self.make_zero_export_controller(grid_power=-3000.0)
+        controller, set_power_pct, _ = self.make_zero_export_controller(grid_power=-3000.0)
         failure = OSError('write failed')
-        controller._set_power_pct.side_effect = failure
+        set_power_pct.side_effect = failure
         with self.assertRaises(OSError) as caught:
             await controller.zero_export(change_duration=11)
         self.assertIs(caught.exception, failure)
@@ -339,21 +339,28 @@ class ModbusPowerControllerTestCase(unittest.IsolatedAsyncioTestCase):
         ])
 
     async def test_fixed_limit_verifies_device_rounded_percentage(self) -> None:
-        client = Mock()
+        client = Mock(read_holding_registers=AsyncMock(), write_registers=AsyncMock())
         registers = {10: 1000, 11: 0xFFFE}
+        readback_started = asyncio.Event()
+        release_readback = asyncio.Event()
 
-        def read(address: int, *, count: int, device_id: int) -> Mock:
+        async def read(address: int, *, count: int, device_id: int) -> Mock:
+            self.assertEqual(device_id, 1)
+            if client.read_holding_registers.await_count == 2:
+                readback_started.set()
+                await release_readback.wait()
             return Mock(isError=Mock(return_value=False), registers=[
                 registers[index] for index in range(address, address + count)
             ])
 
         def write(address: int, *, values: list[int], device_id: int) -> Mock:
+            self.assertEqual(device_id, 1)
             registers[address] = values[0]
             return Mock(isError=Mock(return_value=False))
 
         client.read_holding_registers.side_effect = read
         client.write_registers.side_effect = write
-        context = RegisterContext(client=client, device_id=1, modbus_model=123, address_offset=0)
+        context = RegisterContext(ModbusConnection(client), device_id=1, modbus_model=123, address_offset=0)
         register = WritableModbusRegister(scaled_uint16(10, 11, writable=(PERCENTAGE,)), context)
         controller = self.make_controller({'pct': register})
         controller._WMaxLimPct = ['pct']
@@ -367,8 +374,15 @@ class ModbusPowerControllerTestCase(unittest.IsolatedAsyncioTestCase):
 
         controller._set = AsyncMock(side_effect=set_percentage_only)
 
-        for _ in range(2):
-            await controller.fixed_limit(37.126, change_duration=11)
+        async with asyncio.timeout(2), asyncio.TaskGroup() as tasks:
+            command = tasks.create_task(controller.fixed_limit(37.126, change_duration=11))
+            try:
+                await readback_started.wait()
+                self.assertFalse(command.done())
+                controller._set.assert_awaited_once()
+            finally:
+                release_readback.set()
+        await controller.fixed_limit(37.126, change_duration=11)
 
         client.write_registers.assert_called_once_with(10, values=[3713], device_id=1)
         self.assertEqual(client.read_holding_registers.call_args_list, [
@@ -379,16 +393,112 @@ class ModbusPowerControllerTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(controller._set.await_count, 6)
         controller._set.assert_awaited_with('enabled', 1, force=True)
 
+    async def test_gui_write_waits_for_controller_command_readback(self) -> None:
+        register_values = {1: 100, 2: 0, 3: 0}
+        writes: list[tuple[int, int]] = []
+        between_operations = asyncio.Event()
+        resume_command = asyncio.Event()
+        final_readback = asyncio.Event()
+        resume_readback = asyncio.Event()
+        gui_started = asyncio.Event()
+
+        async def read(address: int, *, count: int, device_id: int) -> Mock:
+            self.assertEqual((count, device_id), (1, 1))
+            if address == 3 and register_values[3] == 1:
+                final_readback.set()
+                await resume_readback.wait()
+            return Mock(registers=[register_values[address]], isError=Mock(return_value=False))
+
+        async def write(address: int, *, values: list[int], device_id: int) -> Mock:
+            self.assertEqual(device_id, 1)
+            writes.append((address, values[0]))
+            register_values[address] = values[0]
+            return Mock(isError=Mock(return_value=False))
+
+        client = Mock(read_holding_registers=read, write_registers=write)
+        models = {123: {name: uint16(addr, writable=(PERCENTAGE,))
+                        for addr, name in enumerate(('limit', 'timer', 'enable'), 1)}}
+        with (patch('solala.delegates.power_controller.modbus_power_controller.modbus.MODELS', models),
+              patch('solala.delegates.power_controller.modbus_power_controller.modbus._find_model_offsets',
+                    return_value={123: 0})):
+            modbus = await Modbus.create(ModbusDevice(ModbusConnection(client), 1))
+
+        controller = self.make_controller({})
+        controller._modbus = modbus
+        controller._WMaxLimPct = ['limit']
+        controller._WMaxLimPct_RvrtTms = ['timer']
+        controller._WMaxLim_Ena = ['enable']
+        set_register = controller._set
+        register = modbus['limit'].as_writable()
+        write_register = register.set
+        bank = BankManager()
+        bank.publish(modbus)
+        reference = next(entry.reference for entry in bank.catalog() if entry.reference.name == 'limit')
+
+        async def pause_before_timer(name: str, value: int | float, *, force: bool = False) -> None:
+            if name == 'timer':
+                between_operations.set()
+                await resume_command.wait()
+            await set_register(name, value, force=force)
+
+        async def observe_gui_write(value: RegisterValue) -> None:
+            gui_started.set()
+            await write_register(value)
+
+        with (patch.object(controller, '_set', side_effect=pause_before_timer),
+              patch.object(register, 'set', side_effect=observe_gui_write)):
+            async with asyncio.timeout(2), asyncio.TaskGroup() as tasks:
+                tasks.create_task(controller.fixed_limit(30, change_duration=10))
+                try:
+                    await between_operations.wait()
+                    gui_write = tasks.create_task(bank.write(reference, 80))
+                    await gui_started.wait()
+                    self.assertEqual(writes, [(1, 30)])
+                    resume_command.set()
+                    await final_readback.wait()
+                    self.assertFalse(gui_write.done())
+                    self.assertEqual(writes, [(1, 30), (2, 10), (3, 1)])
+                finally:
+                    resume_command.set()
+                    resume_readback.set()
+        self.assertEqual(writes, [(1, 30), (2, 10), (3, 1), (1, 80)])
+
+    async def test_cancelled_command_releases_all_connections(self) -> None:
+        connections = [ModbusConnection(Mock()), ModbusConnection(Mock())]
+        modbus = Modbus({}, {}, connections)
+        started = asyncio.Event()
+
+        async def command() -> None:
+            async with modbus.command():
+                for connection in connections:
+                    async with connection.transaction():
+                        pass
+                started.set()
+                await asyncio.Future()
+
+        task = asyncio.create_task(command())
+        try:
+            await asyncio.wait_for(started.wait(), 2)
+        finally:
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+
+        async with asyncio.timeout(2):
+            for released_connection in connections:
+                async with released_connection.transaction():
+                    pass
+
     async def test_set_power_pct_stops_after_partial_failure(self) -> None:
         controller = self.make_controller({})
         controller._WMaxLimPct = ['master/pct', 'slave/pct']
         controller._WMaxLimPct_RvrtTms = ['master/revert', 'slave/revert']
         controller._WMaxLim_Ena = ['master/enabled', 'slave/enabled']
         failure = OSError('slave write failed')
-        calls: list[str] = []
+        calls: list[tuple[str, int | float, bool]] = []
 
         async def set_register(name: str, value: int | float, *, force: bool = False) -> None:
-            calls.append(name)
+            calls.append((name, value, force))
             if name == 'slave/pct':
                 raise failure
 
@@ -396,31 +506,32 @@ class ModbusPowerControllerTestCase(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(OSError) as caught:
             await controller._set_power_pct(35.0, 11)
         self.assertIs(caught.exception, failure)
-        self.assertEqual(calls, ['master/pct', 'slave/pct'])
+        self.assertEqual(calls, [('master/pct', 35.0, False), ('slave/pct', 35.0, False)])
 
     async def test_zero_export_two_inverters_uses_combined_capacity(self) -> None:
-        controller = self.make_zero_export_controller(
+        controller, set_power_pct, _ = self.make_zero_export_controller(
             grid_power=-3000.0, inverter_power=4000.0, capacity=5000.0,
         )
         controller._power_controllers = ['master', 'slave']
         controller._get_inverter_limit_array = AsyncMock(return_value=[5000.0, 3000.0])
         await controller.zero_export(change_duration=11)
-        controller._set_power_pct.assert_awaited_once_with(12.5, 11)
+        set_power_pct.assert_awaited_once_with(12.5, 11)
 
-    @staticmethod
-    def make_battery_controller() -> ModbusPowerController:
-        controller = object.__new__(ModbusPowerController)
+    @classmethod
+    def make_battery_controller(cls) -> tuple[ModbusPowerController, AsyncMock]:
+        controller = cls.make_controller({})
         controller._StorCtl_Mod = 'master/StorCtl_Mod'
         controller._InWRte = 'master/InWRte'
         controller._OutWRte = 'master/OutWRte'
         controller._ChaGriSet = 'master/ChaGriSet'
         controller._MinRsvPct = 'master/MinRsvPct'
-        controller._set = AsyncMock()
+        set_register = AsyncMock()
+        controller._set = set_register
         controller._default_MinRsvPct = 13.0
-        return controller
+        return controller, set_register
 
     async def test_battery_mode_register_sequences(self) -> None:
-        controller = self.make_battery_controller()
+        controller, set_register = self.make_battery_controller()
         expected = {
             'enable_battery': [
                 ('StorCtl_Mod', 0), ('InWRte', 100), ('OutWRte', 100),
@@ -449,10 +560,10 @@ class ModbusPowerControllerTestCase(unittest.IsolatedAsyncioTestCase):
         }
         for method, sequence in expected.items():
             with self.subTest(method=method):
-                controller._set.reset_mock()
+                set_register.reset_mock()
                 await getattr(controller, method)()
-                actual = [(call.args[0].split('/')[-1], call.args[1])
-                          for call in controller._set.await_args_list]
+                actual = [(entry.args[0].split('/')[-1], entry.args[1])
+                          for entry in set_register.await_args_list]
                 self.assertEqual(actual[:-1], sequence)
                 self.assertEqual(actual[-1], ('MinRsvPct', 13.0))
                 self.assertEqual(len(actual), len(sequence) + 1)
@@ -460,21 +571,22 @@ class ModbusPowerControllerTestCase(unittest.IsolatedAsyncioTestCase):
     async def test_enable_inverter_uses_configured_reversion_time(self) -> None:
         controller = self.make_controller({})
         controller._default_WMaxLimPct_RvrtTms = 23
-        controller._set_power_pct = AsyncMock()
+        set_power_pct = AsyncMock()
+        controller._set_power_pct = set_power_pct
         await controller.enable_inverter()
-        controller._set_power_pct.assert_awaited_once_with(100, 23)
+        set_power_pct.assert_awaited_once_with(100, 23)
 
     async def test_battery_mode_stops_after_failed_intermediate_write(self) -> None:
-        controller = self.make_battery_controller()
+        controller, set_register = self.make_battery_controller()
         failure = OSError('battery register write failed')
         calls: list[str] = []
 
-        async def write(name: str, value: int | float) -> None:
+        async def write(name: str, _value: int | float) -> None:
             calls.append(name)
             if name == 'master/OutWRte':
                 raise failure
 
-        controller._set.side_effect = write
+        set_register.side_effect = write
         with self.assertRaises(OSError) as caught:
             await controller.force_charge()
         self.assertIs(caught.exception, failure)
@@ -483,10 +595,10 @@ class ModbusPowerControllerTestCase(unittest.IsolatedAsyncioTestCase):
         ])
 
     async def test_battery_mode_propagates_verification_failure(self) -> None:
-        controller = self.make_battery_controller()
+        controller, set_register = self.make_battery_controller()
         failure = ValueError('register readback mismatch')
-        controller._set.side_effect = failure
+        set_register.side_effect = failure
         with self.assertRaises(ValueError) as caught:
             await controller.disable_battery()
         self.assertIs(caught.exception, failure)
-        controller._set.assert_awaited_once_with('master/StorCtl_Mod', 0)
+        set_register.assert_awaited_once_with('master/StorCtl_Mod', 0)

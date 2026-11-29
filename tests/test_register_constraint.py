@@ -3,7 +3,7 @@ import unittest
 from solala.registers.register import WritableRegister
 from solala.registers.register_constraint import (
     NON_NEGATIVE_INTEGER, NON_NEGATIVE_NUMBER, PERCENTAGE, POSITIVE_INTEGER, SIGNED_PERCENTAGE,
-    RegisterConstraint, enum_ints, enum_ints_coded, enum_strings,
+    EnumeratedRegisterConstraint, RegisterConstraint, enum_ints, enum_ints_coded, enum_strings,
 )
 from solala.registers.types import ALL_REGISTER_TYPES, RegisterValue
 
@@ -17,6 +17,32 @@ class _WritableRegister(WritableRegister):
 
 
 class RegisterConstraintTestCase(unittest.TestCase):
+    def test_enum_factories_expose_ordered_values_and_labels(self) -> None:
+        integers = enum_ints(3, 1)
+        self.assertEqual(integers.description, 'Allowed integers: 3, 1')
+        choices = {'Off': 0, 'On': 1}
+        coded = enum_ints_coded(choices)
+        choices['Later'] = 2
+        for constraint, values, labels in (
+            (integers, (3, 1), ('3', '1')),
+            (coded, (0, 1), ('0: Off', '1: On')),
+            (enum_strings('auto', 'manual'), ('auto', 'manual'), ('auto', 'manual')),
+        ):
+            with self.subTest(description=constraint.description):
+                self.assertIsInstance(constraint, EnumeratedRegisterConstraint)
+                self.assertEqual(constraint.values, values)
+                self.assertEqual(constraint.labels, labels)
+                self.assertTrue(all(constraint.accepts(value) for value in values))
+        self.assertFalse(coded.accepts(2))
+
+    def test_register_accepts_at_most_one_enumerated_constraint(self) -> None:
+        enumeration = enum_ints(1, 2)
+        constraints = (enumeration, PERCENTAGE)
+        register = _WritableRegister(int, constraints=iter(constraints))
+        self.assertEqual(register.constraints, constraints)
+
+        with self.assertRaisesRegex(ValueError, 'at most one enumerated constraint'):
+            _WritableRegister(int, constraints=iter((*constraints, enum_ints_coded({'On': 1}))))
 
     def test_standard_constraints_support_only_compatible_register_types(self) -> None:
         numeric_constraints = (

@@ -165,7 +165,7 @@ class TuyaLocalPowerConsumer(PowerConsumer):
                         reg_type = resolve_register_type(key, sample, _REGISTER_TYPES)
                     except TypeError:
                         continue
-                    registers[key] = self._switch_register() if key == '1' else CallRegister(
+                    registers[key] = self.switch_register if key == '1' else CallRegister(
                         partial(self._get_register_value, key), reg_type,
                     )
                 bank = RegisterBank(registers)

@@ -1,15 +1,15 @@
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+import asyncio
+from collections.abc import AsyncGenerator, Mapping, Sequence
+from contextlib import AsyncExitStack, aclosing, asynccontextmanager
 from dataclasses import dataclass
 from types import TracebackType
-from typing import Self
-
-from pymodbus.client import ModbusTcpClient
+from typing import Self, cast
 
 from solala.delegates.power_controller.modbus_power_controller.modbus_register_access import RegisterContext, \
-    RegisterAccess, MODBUS_MODEL
+    ModbusConnection, RegisterAccess, MODBUS_MODEL
 from solala.delegates.power_controller.modbus_power_controller.modbus_registers import MODELS, mppt_modules, MPPT_MODEL
 from solala.logger import LOGGER
-from solala.registers.errors import ReadOnlyError
+from solala.registers.errors import ReadOnlyError, RegisterWriteError
 from solala.registers.register import Register, WritableRegister
 from solala.registers.register_bank import RegisterBank
 from solala.registers.types import RegisterValue
@@ -22,11 +22,11 @@ class ModbusDevice:
     Modbus a device ID.
 
     Attributes:
-        client: Modbus TCP client used to communicate with the device.
+        connection: Shared TCP connection used to communicate with the device.
         device_id: Modbus device ID.
     """
 
-    client: ModbusTcpClient
+    connection: ModbusConnection
     device_id: int
 
 
@@ -48,12 +48,12 @@ class ModbusRegister(Register):
         self._context: RegisterContext = context
 
     async def get(self) -> RegisterValue:
-        return self._access.get(self._context)
+        return await self._access.get(self._context)
 
 
 class WritableModbusRegister(ModbusRegister, WritableRegister):
     """
-    A Modbus register supporting ordinary and verified writes.
+    A Modbus register that verifies writes by reading back the device value.
     """
 
     def __init__(self, access: RegisterAccess, context: RegisterContext) -> None:
@@ -64,9 +64,24 @@ class WritableModbusRegister(ModbusRegister, WritableRegister):
         self._context = context
 
     async def _set(self, value: RegisterValue) -> None:
-        self._access.set(self._context, value)
+        diagnostics: list[str] = []
+        try:
+            async with aclosing(self.set_verified(cast(int | float, value), force=True)) as results:
+                async for message, error in results:
+                    if error:
+                        diagnostics.append(message)
+                        LOGGER.error('Modbus register write: %s', message)
+                    else:
+                        LOGGER.info('Modbus register write: %s', message)
+        except Exception as cause:
+            if not diagnostics:
+                diagnostics.append(str(cause) or type(cause).__name__)
+                LOGGER.exception('Modbus register write could not be confirmed')
+            raise RegisterWriteError('Write not confirmed', tuple(diagnostics)) from cause
+        if diagnostics:
+            raise RegisterWriteError('Write not confirmed', tuple(diagnostics))
 
-    def set_verified(self, value: int | float, force: bool) -> Iterator[tuple[str, bool]]:
+    async def set_verified(self, value: int | float, force: bool) -> AsyncGenerator[tuple[str, bool]]:
         """
         Return an iterator for a verified write to the Modbus device.
 
@@ -87,8 +102,10 @@ class WritableModbusRegister(ModbusRegister, WritableRegister):
             TypeError: If the value is not of the expected register type.
             RegisterConstraintError: If a constraint rejects the value.
         """
-        self._validate_write(value)
-        yield from self._access.set_verified(self._context, value, force)
+        self.validate_write(value)
+        async with aclosing(self._access.set_verified(self._context, value, force)) as results:
+            async for result in results:
+                yield result
 
 
 def _create_modbus_register(access: RegisterAccess, context: RegisterContext) -> ModbusRegister:
@@ -116,12 +133,27 @@ class Modbus(RegisterBank):
     registers are named `register_name`.
     """
 
-    def __init__(self, devices: ModbusDevices | ModbusDevice | ModbusTcpClient) -> None:
+    def __init__(
+            self,
+            devices: ModbusDevices,
+            registers: Mapping[str, Register],
+            connections: Sequence[ModbusConnection],
+    ) -> None:
+        self._devices = devices
+        self._connections = connections
+        super().__init__(registers)
+
+    @classmethod
+    async def create(cls, devices: ModbusDevices | ModbusDevice | ModbusConnection) -> Self:
         """
-        Wraps a ModbusTcpClient to provide access to Modbus registers.
+        Discover registers using connected Modbus clients.
+
+        The caller connects the clients before calling this method and
+        closes them if discovery fails or is cancelled. On success, close
+        the returned bank with `close()` or use it as an async context manager.
 
         The available registers are determined automatically using potential registers defined in `registers.MODELS`.
-        Given a ModbusTcpClient and device id, the register blocks of that device are searched to find all
+        Given a ModbusConnection and device id, the register blocks of that device are searched to find all
         matching Modbus models matching `registers.MODELS`.
 
         If `devices` is a Mapping, then it maps logical device IDs to ModbusDevice objects. If the logical
@@ -131,52 +163,33 @@ class Modbus(RegisterBank):
         If `devices` is a single ModbusDevice object, `device`, then it is equivalent to the mapping `{None: device}`.
         I.e. a single device with no logical device name.
 
-        If `devices` is a ModbusTcpClient, then it is assumed that all devices are on the same client,
+        If `devices` is a ModbusConnection, all devices are on the same client,
         and a ModbusDevice is created for each device ID found (in the range 1 to 255), with
         `logical_device_id = str(device_id)`.
 
         Args:
-            devices: A mapping of logical device IDs to ModbusDevice objects, or a ModbusTcpClient
+            devices: A mapping of logical device IDs to ModbusDevice objects, or a ModbusConnection
                 object, or a single ModbusDevice.
         """
 
-        if isinstance(devices, ModbusTcpClient):
-            client: ModbusTcpClient = devices
+        if isinstance(devices, ModbusConnection):
+            connection = devices
             devices: ModbusDevices = {
-                str(device_id): ModbusDevice(client, device_id)
-                for device_id in _find_devices(devices)
+                str(device_id): ModbusDevice(connection, device_id)
+                async for device_id in _find_devices(connection)
             }
+            connections = [connection]
         elif isinstance(devices, ModbusDevice):
+            connections = [devices.connection]
             devices: ModbusDevices = {None: devices}
+        else:
+            connections = list(dict.fromkeys(device.connection for device in devices.values()))
 
-        self._devices: ModbusDevices = devices
-
-        # Get unique clients
-        # `clients_by_client_id` is client_id => ModbusTcpClient
-        clients_by_client_id: Mapping[int, ModbusTcpClient] = {
-            id(device.client): device.client
-            for device in devices.values()
-        }
-
-        # Get unique devices mentioned for each client
-        # `devices_by_client_id` is client_id => set(device_id)
-        devices_by_client_id: Mapping[int, set[int]] = {
-            client_id: {
-                device.device_id
-                for device in devices.values()
-                if device.client is client
-            }
-            for client_id, client in clients_by_client_id.items()
-        }
-
-        # Find offset models for each client
-        # `offset_models` is client_id => device_id => MODBUS_MODEL => address_offset
-        offset_models: dict[int, dict[int, dict[MODBUS_MODEL, int]]] = {
-            id_client: {
-                device_id: _find_model_offsets(clients_by_client_id[id_client], device_id)
-                for device_id in device_ids
-            }
-            for id_client, device_ids in devices_by_client_id.items()
+        offset_models = {
+            (connection, device_id): await _find_model_offsets(connection, device_id)
+            for connection, device_id in dict.fromkeys(
+                (device.connection, device.device_id) for device in devices.values()
+            )
         }
 
         # Construct logical devices
@@ -184,22 +197,17 @@ class Modbus(RegisterBank):
         device_registers: dict[str, ModbusRegister] = {}
         logical_device_id: str | None
         for logical_device_id, device in devices.items():
-            client: ModbusTcpClient = device.client
+            connection = device.connection
             device_id: int = device.device_id
-            client_models = offset_models[id(client)]
-            if device_id not in client_models:
-                LOGGER.warning(
-                    f'no registers for logical device {logical_device_id!r}, device_id {device_id}, client {client.comm_params.host}')
-                continue
-            model_to_offset: dict[MODBUS_MODEL, int] = client_models[device_id]
+            model_to_offset = offset_models[connection, device_id]
 
             for modbus_model, address_offset in model_to_offset.items():
                 if modbus_model == MPPT_MODEL:
                     model_registers: dict[str, RegisterAccess] = dict(MODELS[modbus_model])
                     # append special MPPT modules
-                    context = RegisterContext(client, device_id, modbus_model, address_offset)
+                    context = RegisterContext(connection, device_id, modbus_model, address_offset)
                     n_access: RegisterAccess = model_registers['N']
-                    number_of_modules = n_access.get(context)
+                    number_of_modules = await n_access.get(context)
                     if not isinstance(number_of_modules, int):
                         raise RuntimeError(f'could not get number of MPPT modules: {number_of_modules!r}')
                     model_registers.update(mppt_modules(number_of_modules))
@@ -207,23 +215,35 @@ class Modbus(RegisterBank):
                     model_registers: Mapping[str, RegisterAccess] = MODELS[modbus_model]
 
                 for register_name, register_access in model_registers.items():
-                    context = RegisterContext(client, device_id, modbus_model, address_offset)
+                    context = RegisterContext(connection, device_id, modbus_model, address_offset)
                     full_name: str = (
                         register_name if logical_device_id is None
                         else f'{logical_device_id}/{register_name}'
                     )
                     device_registers[full_name] = _create_modbus_register(register_access, context)
 
-        # Create fields
-        self._clients: Sequence[ModbusTcpClient] = list(clients_by_client_id.values())
-        super().__init__(device_registers)
+        return cls(devices, device_registers, connections)
 
-    def connect(self) -> None:
+    async def connect(self) -> None:
         """
         Delegate `connect` to each unique Modbus client.
         """
-        for client in self._clients:
-            client.connect()
+        for connection in self._connections:
+            if not await connection.connect():
+                raise ConnectionError('Modbus TCP connection failed')
+
+    @asynccontextmanager
+    async def command(self) -> AsyncGenerator[None, None]:
+        """
+        Reserve this Modbus register bank's connections until a controller command completes.
+
+        The command must await register operations in the task that entered
+        this context. Acquire connections in the same order across commands.
+        """
+        async with AsyncExitStack() as stack:
+            for connection in sorted(self._connections, key=id):
+                await stack.enter_async_context(connection.transaction())
+            yield
 
     def devices(self) -> ModbusDevices:
         """
@@ -231,27 +251,35 @@ class Modbus(RegisterBank):
         """
         return self._devices
 
-    def close(self) -> None:
+    async def close(self) -> None:
         """
-        Delegate `close` to each unique Modbus client.
+        Close each unique client used by this bank.
         """
-        for client in self._clients:
-            client.close()
+        results = await asyncio.gather(*(connection.close() for connection in self._connections),
+                                       return_exceptions=True)
+        for result in results:
+            if isinstance(result, BaseException):
+                raise result
 
-    def __enter__(self) -> Self:
-        self.connect()
+    async def __aenter__(self) -> Self:
+        """
+        Return the discovered bank for use with its existing client connections.
+        """
         return self
 
-    def __exit__(
+    async def __aexit__(
             self,
             exc_type: type[BaseException] | None,
             exc_value: BaseException | None,
             traceback: TracebackType | None,
     ) -> None:
-        self.close()
+        """
+        Close the bank's clients when leaving the async context.
+        """
+        await self.close()
 
 
-def _find_devices(client: ModbusTcpClient) -> Iterable[int]:
+async def _find_devices(connection: ModbusConnection) -> AsyncGenerator[int, None]:
     """
     Find SunSpec devices accessible through a Modbus TCP client.
 
@@ -259,14 +287,15 @@ def _find_devices(client: ModbusTcpClient) -> Iterable[int]:
     at Modbus address 40000 (zero-offset address).
 
     Args:
-        client: Modbus TCP client used to probe device IDs.
+        connection: Modbus TCP connection used to probe device IDs.
 
     Yields:
         Device IDs that respond with the SunSpec identifier.
     """
     address = 40000
     for device_id in range(1, 256):
-        result = client.read_holding_registers(address=address, count=2, device_id=device_id)
+        async with connection.transaction() as client:
+            result = await client.read_holding_registers(address=address, count=2, device_id=device_id)
         if result.isError():
             continue
         registers = (result.registers[0], result.registers[1])
@@ -276,7 +305,7 @@ def _find_devices(client: ModbusTcpClient) -> Iterable[int]:
         yield device_id
 
 
-def _find_model_offsets(client: ModbusTcpClient, device_id: int) -> dict[MODBUS_MODEL, int]:
+async def _find_model_offsets(connection: ModbusConnection, device_id: int) -> dict[MODBUS_MODEL, int]:
     """
     Find the address offsets of the SunSpec models exposed by a device.
 
@@ -286,7 +315,7 @@ def _find_model_offsets(client: ModbusTcpClient, device_id: int) -> dict[MODBUS_
     one-offset addresses).
 
     Args:
-        client: Modbus TCP client used to read the model blocks.
+        connection: Modbus TCP connection used to read the model blocks.
         device_id: Modbus device ID to scan.
 
     Returns:
@@ -298,7 +327,8 @@ def _find_model_offsets(client: ModbusTcpClient, device_id: int) -> dict[MODBUS_
     current_address = 40002
     while current_address < 45000:
         # Read the Model ID and Length (2 registers)
-        read_result = client.read_holding_registers(address=current_address, count=2, device_id=device_id)
+        async with connection.transaction() as client:
+            read_result = await client.read_holding_registers(address=current_address, count=2, device_id=device_id)
         if read_result.isError():
             break
         model_id = read_result.registers[0]

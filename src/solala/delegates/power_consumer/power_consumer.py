@@ -3,7 +3,8 @@ from types import TracebackType
 from typing import Self, final
 
 from solala.delegates.power_consumer.consumer_status import ConsumerStatus
-from solala.registers.errors import ReadOnlyError
+from solala.logger import LOGGER
+from solala.registers.errors import ReadOnlyError, RegisterWriteError
 from solala.registers.register import Register, WritableRegister
 from solala.registers.register_bank import RegisterBank
 from solala.registers.types import RegisterValue
@@ -20,6 +21,7 @@ class PowerConsumer(ABC):
 
     def __init__(self, can_switch: bool) -> None:
         self._can_switch: bool = can_switch
+        self._switch_register: Register = self.__make_switch_register()
 
     @abstractmethod
     async def get_registers(self) -> RegisterBank:
@@ -79,14 +81,12 @@ class PowerConsumer(ABC):
     def can_switch(self) -> bool:
         return self._can_switch
 
-    def _switch_register(self) -> Register:
+    @property
+    def switch_register(self) -> Register:
         """
-        Create a switch register for a delegate to include in its register bank.
+        Get the register for the consumer's switch state.
         """
-        if self.can_switch:
-            return _WritableSwitchRegister(self)
-        else:
-            return _SwitchRegister(self)
+        return self._switch_register
 
     @final
     async def get_switch(self) -> bool:
@@ -119,6 +119,15 @@ class PowerConsumer(ABC):
     @abstractmethod
     async def _set_switch(self, on: bool) -> None:
         ...
+
+    def __make_switch_register(self) -> Register:
+        """
+        Create a switch register for a delegate to include in its register bank.
+        """
+        if self.can_switch:
+            return _WritableSwitchRegister(self)
+        else:
+            return _SwitchRegister(self)
 
     # =================================================
     #  Async context manager
@@ -161,4 +170,10 @@ class _SwitchRegister(Register):
 class _WritableSwitchRegister(_SwitchRegister, WritableRegister):
     async def _set(self, value: RegisterValue) -> None:
         assert isinstance(value, bool), 'should be ensured by the parent class'
-        await self._consumer.set_switch(value)
+        try:
+            await self._consumer.set_switch(value)
+        except RegisterWriteError:
+            raise
+        except Exception as cause:
+            LOGGER.exception('Consumer switch write could not be confirmed')
+            raise RegisterWriteError('Write not confirmed', (str(cause) or type(cause).__name__,)) from cause

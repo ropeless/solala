@@ -7,6 +7,7 @@ from solala.control import control_loop
 from solala.control.control_loop_error import ControlLoopError
 from solala.delegates.power_controller.modbus_power_controller.modbus import Modbus
 from solala.delegates.power_controller.modbus_power_controller.modbus_power_controller import ModbusPowerController
+from solala.delegates.power_controller.modbus_power_controller.modbus_register_access import ModbusConnection
 from solala.settings import (
     DatabaseConnection, DummyConsumerConnection, DummyControllerConnection, DummyPricerConnection,
     DummySolarForecasterConnection, ModbusControllerConnection,
@@ -45,11 +46,14 @@ class DelegateConnectionsTestCase(unittest.IsolatedAsyncioTestCase):
             default_MinRsvPct=9, default_WMaxLimPct_RvrtTms=15,
         )
         with (
-            patch('pymodbus.client.ModbusTcpClient.connect', return_value=True),
+            patch.object(ModbusConnection, 'connect', autospec=True, return_value=True) as connect,
             patch('solala.delegates.power_controller.modbus_power_controller.modbus._find_model_offsets',
                   return_value={}),
         ):
-            controller = control_loop._connect_modbus(settings)
+            controller = await control_loop._connect_modbus(settings)
+        self.assertEqual([entry.args[0].client.comm_params.host for entry in connect.await_args_list], [
+            '192.0.2.1', '192.0.2.2',
+        ])
         async with controller:
             info = controller.get_connection_info()
             self.assertEqual(info['master'], 'master')
@@ -148,8 +152,7 @@ class DelegateConnectionsTestCase(unittest.IsolatedAsyncioTestCase):
             with (
                 self.subTest(disconnect=disconnect.__name__),
                 patch.object(control_loop, '_CONTROL_STATE', control_loop._ControlState()),
-                patch.object(control_loop, '_REGISTERS'),
-                patch.object(control_loop._REGISTERS, 'update_controller', new=AsyncMock()),
+                patch.object(control_loop, '_REGISTERS', autospec=True),
                 patch.object(control_loop, 'log_info') as info_log,
             ):
                 await disconnect()
@@ -168,8 +171,7 @@ class DelegateConnectionsTestCase(unittest.IsolatedAsyncioTestCase):
             with (
                 self.subTest(delegate=name),
                 patch.object(control_loop, '_CONTROL_STATE', state),
-                patch.object(control_loop, '_REGISTERS'),
-                patch.object(control_loop._REGISTERS, 'update_controller', new=AsyncMock()),
+                patch.object(control_loop, '_REGISTERS', autospec=True),
                 patch.object(control_loop, 'log_info') as info_log,
             ):
                 await connect(settings)

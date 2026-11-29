@@ -1,15 +1,17 @@
 from abc import abstractmethod, ABC
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import AsyncGenerator, Iterable, Sequence
+from contextlib import aclosing, asynccontextmanager
 from dataclasses import dataclass
-from typing import cast
+from typing import cast, final
 
-from pymodbus.client import ModbusTcpClient
+from pymodbus.client import AsyncModbusTcpClient
 from pymodbus.pdu import ModbusPDU
 
 from solala.logger import LOGGER
 from solala.registers.errors import ReadOnlyError
 from solala.registers.register_constraint import RegisterConstraint
 from solala.registers.types import RegisterType, RegisterValue, value_okay
+from solala.utils.async_rlock import AsyncRLock
 
 NEXT_SF = -1  # The special scale factor address to use to nominate the next register.
 
@@ -58,6 +60,46 @@ class ModbusError(IOError):
         self.modbus_message = _modbus_exception_code_message(result.exception_code)
 
 
+class ModbusConnection:
+    """
+    Serialize transactions and close for all device IDs on one TCP client.
+    """
+
+    def __init__(self, client: AsyncModbusTcpClient) -> None:
+        self.client = client
+        self._lock = AsyncRLock()
+        self._closed = False
+
+    @asynccontextmanager
+    async def transaction(self) -> AsyncGenerator[AsyncModbusTcpClient, None]:
+        """
+        Hold exclusive access until the whole transaction finishes.
+
+        The owning task can enter again when a controller command directly
+        awaits a register operation. Child tasks acquire the lock independently.
+        """
+        async with self._lock:
+            if self._closed:
+                raise ConnectionError('Modbus connection is closed')
+            yield self.client
+
+    async def connect(self) -> bool:
+        """
+        Open the TCP connection.
+        """
+        async with self.transaction() as client:
+            return client.connected or await client.connect()
+
+    async def close(self) -> None:
+        """
+        Wait for the active transaction and prevent further requests.
+        """
+        async with self._lock:
+            if not self._closed:
+                self._closed = True
+                self.client.close()
+
+
 @dataclass
 class RegisterContext:
     """
@@ -65,14 +107,14 @@ class RegisterContext:
     address offset to used for a defined register operation.
 
     Attributes:
-        client: Modbus TCP client used to communicate with the device.
+        connection: Shared Modbus connection used to communicate with the device.
         device_id: Modbus device ID.
         modbus_model: SunSpec model containing the register.
         address_offset: Offset added to a relative register address to obtain
             its physical, zero-based Modbus address.
     """
 
-    client: ModbusTcpClient
+    connection: ModbusConnection
     device_id: int
     modbus_model: MODBUS_MODEL
     address_offset: int
@@ -103,31 +145,36 @@ class RegisterAccess(ABC):
         self.register_type = register_type
         self.writable = tuple(writable)
 
-    @abstractmethod
-    def get(self, context: RegisterContext) -> RegisterValue:
-        ...
+    @final
+    async def get(self, context: RegisterContext) -> RegisterValue:
+        """
+        Read and decode a register using its client lock.
+        """
+        async with context.connection.transaction():
+            return await self._get(context)
 
-    @abstractmethod
-    def set(self, context: RegisterContext, value: RegisterValue) -> None:
+    @final
+    async def set(self, context: RegisterContext, value: RegisterValue) -> None:
         """
         Encode and write a value already validated by the register interface.
         """
-        ...
+        async with context.connection.transaction():
+            await self._set(context, value)
 
-    @abstractmethod
-    def set_verified(
+    @final
+    async def set_verified(
             self,
             context: RegisterContext,
             value: RegisterValue,
             force: bool,
-    ) -> Iterator[tuple[str, bool]]:
+    ) -> AsyncGenerator[tuple[str, bool]]:
         """
         Return an iterator for a verified write to the Modbus device.
 
         The register interface validates the requested value before delegation.
 
-        Consume the iterator to completion to finish the write and readback
-        verification and to propagate any errors.
+        Consume the iterator to completion to finish verification and propagate
+        errors. Close it if stopping early to release the client lock.
 
         The verification protocol:
         (1) read the register as old_value
@@ -139,6 +186,22 @@ class RegisterAccess(ABC):
         Yields:
             (message, error) for logging the protocol
         """
+        async with context.connection.transaction(), aclosing(self._set_verified(context, value, force)) as results:
+            async for result in results:
+                yield result
+
+    @abstractmethod
+    async def _get(self, context: RegisterContext) -> RegisterValue:
+        ...
+
+    @abstractmethod
+    async def _set(self, context: RegisterContext, value: RegisterValue) -> None:
+        ...
+
+    @abstractmethod
+    def _set_verified(
+            self, context: RegisterContext, value: RegisterValue, force: bool,
+    ) -> AsyncGenerator[tuple[str, bool]]:
         ...
 
 
@@ -288,7 +351,7 @@ def scaled_int32(
     return RegisterAccessScaled(addr, scale_addr, 2, signed=True, writable=writable)
 
 
-def _read_byte_array(
+async def _read_byte_array(
         context: RegisterContext,
         addr: int,
         *,
@@ -306,7 +369,7 @@ def _read_byte_array(
         the read byte array.
     """
     physical_addr = addr + context.address_offset
-    result: ModbusPDU = context.client.read_holding_registers(
+    result: ModbusPDU = await context.connection.client.read_holding_registers(
         physical_addr,
         count=count,
         device_id=context.device_id,
@@ -336,7 +399,7 @@ def _registers_to_bytearray(registers: Sequence[int]) -> bytearray:
     return byte_array
 
 
-def _write_int(
+async def _write_int(
         context: RegisterContext,
         addr: int,
         *,
@@ -361,7 +424,7 @@ def _write_int(
         case 1:
             value &= 0xFFFF
             _log(f'write int: physical_addr={physical_addr} count={count} value={value}')
-            result: ModbusPDU = context.client.write_registers(
+            result: ModbusPDU = await context.connection.client.write_registers(
                 physical_addr,
                 values=[value],
                 device_id=context.device_id
@@ -429,19 +492,19 @@ class RegisterAccessStr(RegisterAccess):
         self.addr = addr
         self.count = count
 
-    def get(self, context: RegisterContext) -> str:
-        byte_array = _read_byte_array(context, self.addr, count=self.count)
+    async def _get(self, context: RegisterContext) -> str:
+        byte_array = await _read_byte_array(context, self.addr, count=self.count)
         return byte_array.decode('utf-8', errors='ignore').strip('\x00')
 
-    def set(self, context: RegisterContext, value: RegisterValue) -> None:
+    async def _set(self, context: RegisterContext, value: RegisterValue) -> None:
         raise ReadOnlyError()
 
-    def set_verified(
+    def _set_verified(
             self,
             context: RegisterContext,
             value: RegisterValue,
             force: bool,
-    ) -> Iterator[tuple[str, bool]]:
+    ) -> AsyncGenerator[tuple[str, bool]]:
         raise ReadOnlyError()
 
 
@@ -472,8 +535,8 @@ class RegisterAccessInt(RegisterAccess):
         self.count = count
         self.signed = signed
 
-    def get(self, context: RegisterContext) -> int:
-        byte_array = _read_byte_array(context, self.addr, count=self.count)
+    async def _get(self, context: RegisterContext) -> int:
+        byte_array = await _read_byte_array(context, self.addr, count=self.count)
         return int.from_bytes(byte_array, byteorder='big', signed=self.signed)
 
     def _check_valid_value(self, value: RegisterValue) -> int:
@@ -486,16 +549,16 @@ class RegisterAccessInt(RegisterAccess):
             raise ValueError('Value is negative but register is unsigned')
         return value
 
-    def set(self, context: RegisterContext, value: RegisterValue) -> None:
+    async def _set(self, context: RegisterContext, value: RegisterValue) -> None:
         value: int = self._check_valid_value(value)
-        _write_int(context, self.addr, value=value, count=self.count, signed=self.signed)
+        await _write_int(context, self.addr, value=value, count=self.count, signed=self.signed)
 
-    def set_verified(
+    async def _set_verified(
             self,
             context: RegisterContext,
             value: RegisterValue,
             force: bool,
-    ) -> Iterator[tuple[str, bool]]:
+    ) -> AsyncGenerator[tuple[str, bool]]:
         """
         Write a value to the Modbus device using the 'verified' protocol.
 
@@ -510,20 +573,20 @@ class RegisterAccessInt(RegisterAccess):
         """
         value: int = self._check_valid_value(value)
 
-        old = self.get(context)
+        old = await self._get(context)
         if not force and old == value:
             # No change needed
             yield f'{old!r} -> {value!r} UNCHANGED', False
         else:
             # Make the change
             try:
-                self.set(context, value)
+                await self._set(context, value)
             except ModbusError as err:
                 yield f'{old!r} -> {value!r} ERROR: {err}', True
                 yield f'Modbus message: {err.modbus_message!r}', True
                 raise
 
-            new = self.get(context)
+            new = await self._get(context)
             if new != value:
                 message = f'{old!r} -> {value!r} checked {new!r} FAILED'
                 yield message, True
@@ -579,12 +642,12 @@ class RegisterAccessScaled(RegisterAccess):
         self.end = max(self.addr + count - 1, self.scale_addr)
         self.run_length = self.end - self.start + 1
 
-    def get(self, context: RegisterContext) -> float:
-        return self.get_structured(context).as_float()
+    async def _get(self, context: RegisterContext) -> float:
+        return (await self._get_structured(context)).as_float()
 
-    def get_structured(self, context: RegisterContext) -> ScaledValue:
+    async def _get_structured(self, context: RegisterContext) -> ScaledValue:
         physical_addr = self.start + context.address_offset
-        result: ModbusPDU = context.client.read_holding_registers(
+        result: ModbusPDU = await context.connection.client.read_holding_registers(
             physical_addr,
             count=self.run_length,
             device_id=context.device_id,
@@ -617,27 +680,27 @@ class RegisterAccessScaled(RegisterAccess):
             raise ValueError('Value is negative but register is unsigned')
         return value
 
-    def set(self, context: RegisterContext, value: RegisterValue) -> None:
+    async def _set(self, context: RegisterContext, value: RegisterValue) -> None:
         value: int | float = self._check_valid_value(value)
         _log(f'write scale int: value={value}')
 
         # We keep the same scaling factor
-        scale = self._read_scale(context)
+        scale = await self._read_scale(context)
 
-        self._write_raw(context, _encode_scaled(value, scale))
+        await self._write_raw(context, _encode_scaled(value, scale))
 
-    def set_verified(
+    async def _set_verified(
             self,
             context: RegisterContext,
             value: RegisterValue,
             force: bool,
-    ) -> Iterator[tuple[str, bool]]:
+    ) -> AsyncGenerator[tuple[str, bool]]:
         """
         Write a rounded value using the scale from the initial read and verify it.
         """
         value: int | float = self._check_valid_value(value)
 
-        old_structure: ScaledValue = self.get_structured(context)
+        old_structure: ScaledValue = await self._get_structured(context)
         old: float = old_structure.as_float()
         scale_factor: int = old_structure.scale_factor
         expected_structure = ScaledValue(_encode_scaled(value, scale_factor), scale_factor)
@@ -648,13 +711,13 @@ class RegisterAccessScaled(RegisterAccess):
         else:
             # Make the change
             try:
-                self._write_raw(context, expected_structure.raw_value)
+                await self._write_raw(context, expected_structure.raw_value)
             except ModbusError as err:
                 yield f'{old!r} -> {value!r} ERROR: {err}', True
                 yield f'Modbus message: {err.modbus_message!r}', True
                 raise
 
-            actual_structure: ScaledValue = self.get_structured(context)
+            actual_structure: ScaledValue = await self._get_structured(context)
             new = actual_structure.as_float()
             if actual_structure != expected_structure:
                 message = f'{old!r} -> {value!r} expected {expected_structure!r}, read {actual_structure!r} FAILED'
@@ -665,11 +728,11 @@ class RegisterAccessScaled(RegisterAccess):
             else:
                 yield f'{old!r} -> {value!r} checked {new!r} OK', False
 
-    def _write_raw(self, context: RegisterContext, value: int) -> None:
-        _write_int(context, self.addr, value=value, count=self.count, signed=self.signed)
+    async def _write_raw(self, context: RegisterContext, value: int) -> None:
+        await _write_int(context, self.addr, value=value, count=self.count, signed=self.signed)
 
-    def _read_scale(self, context: RegisterContext) -> int:
-        byte_array = _read_byte_array(context, self.scale_addr, count=1)
+    async def _read_scale(self, context: RegisterContext) -> int:
+        byte_array = await _read_byte_array(context, self.scale_addr, count=1)
         return int.from_bytes(byte_array, byteorder='big', signed=True)
 
 

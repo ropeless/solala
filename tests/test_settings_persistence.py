@@ -34,7 +34,9 @@ class SettingsPersistenceTestCase(unittest.IsolatedAsyncioTestCase):
 
     async def test_control_register_write_updates_cached_bank_and_persists(self) -> None:
         manager = control_loop.RegisterManager(
-            build_control_registers(self.state.control), control_loop.get_power_status, control_loop.get_price_now,
+            control_registers=build_control_registers(self.state.control),
+            get_power_status=control_loop.get_power_status,
+            get_price_now=control_loop.get_price_now,
         )
         with patch.object(control_loop, '_REGISTERS', manager), patch.object(control_loop, 'log_info'):
             bank = control_loop.get_register_bank()

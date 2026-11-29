@@ -3,19 +3,27 @@ import tempfile
 import unittest
 from datetime import timedelta
 from pathlib import Path
-from unittest.mock import create_autospec, patch
+from unittest.mock import AsyncMock, Mock, create_autospec, patch
 
 from solala.control import control_loop
+from solala.control.control_mode import BatteryMode, InverterMode
 from solala.control.power_consumer_manager import PowerConsumerManager
 from solala.database.solala_database_connections import SolalaDatabaseConnections
 from solala.delegates.power_consumer.dummy_power_consumer.dummy_power_consumer import DummyPowerConsumer
 from solala.delegates.power_controller.dummy_power_controller.dummy_power_controller import DummyPowerController
+from solala.delegates.power_controller.modbus_power_controller.modbus import Modbus, WritableModbusRegister
+from solala.delegates.power_controller.modbus_power_controller.modbus_power_controller import ModbusPowerController
+from solala.delegates.power_controller.modbus_power_controller.modbus_register_access import (
+    ModbusConnection, RegisterContext, uint16,
+)
 from solala.delegates.power_pricer.dummy_power_pricer.dummy_power_pricer import DummyPowerPricer
 from solala.delegates.solar_forecaster.dummy_solar_forecaster.dummy_solar_forecaster import DummySolarForecaster
+from solala.registers.bank_manager import BankManager
 from solala.registers.register_bank import EMPTY_REGISTER_BANK
+from solala.registers.register_constraint import PERCENTAGE
 from solala.settings import (
     ConsumerConnection, DatabaseConnection, DummyConsumerConnection, DummyControllerConnection,
-    DummyPricerConnection, DummySolarForecasterConnection, Settings,
+    DummyPricerConnection, DummySolarForecasterConnection, ModbusControllerConnection, Settings,
 )
 
 
@@ -34,6 +42,137 @@ class ControlLoopShutdownTestCase(unittest.IsolatedAsyncioTestCase):
     async def test_control_loop_cancellation_cancels_and_awaits_database_task(self) -> None:
         with self.assertRaises(asyncio.CancelledError):
             await self._check_shutdown(asyncio.CancelledError())
+
+    async def test_shutdown_cancels_controller_discovery_and_closes_prepared_client(self) -> None:
+        await self._check_shutdown_during_controller_discovery(cancel_caller=False)
+
+    async def test_shutdown_and_caller_cancellation_close_prepared_client_once(self) -> None:
+        await self._check_shutdown_during_controller_discovery(cancel_caller=True)
+
+    async def _check_shutdown_during_controller_discovery(self, *, cancel_caller: bool) -> None:
+        state = control_loop._ControlState()
+        discovering = asyncio.Event()
+        discovery_finished = asyncio.Event()
+        client = Mock(connected=False, connect=AsyncMock(return_value=True))
+        connect_transport = ModbusConnection.connect
+
+        async def connect(connection: ModbusConnection) -> bool:
+            connection.client = client
+            return await connect_transport(connection)
+
+        async def discover(*_args) -> None:
+            discovering.set()
+            try:
+                await asyncio.Future()
+            finally:
+                async with control_loop._connections_state():
+                    discovery_finished.set()
+                if cancel_caller:
+                    asyncio.get_running_loop().call_soon(request.cancel, None)
+
+        with (
+            patch.object(control_loop, '_CONTROL_STATE', state),
+            patch.object(ModbusConnection, 'connect', autospec=True, side_effect=connect),
+            patch.object(control_loop, '_discover_modbus_controller', side_effect=discover),
+        ):
+            request = asyncio.create_task(
+                control_loop.connect_controller(ModbusControllerConnection(address='192.0.2.1')),
+            )
+            try:
+                await asyncio.wait_for(discovering.wait(), 2)
+                client.connect.assert_awaited_once()
+                await asyncio.wait_for(control_loop._shutdown_control_loop(None), 2)
+                self.assertTrue(discovery_finished.is_set())
+                client.close.assert_called_once()
+                self.assertIsNone(state.connections.controller)
+                self.assertFalse(state.connections.preparing_controllers)
+            finally:
+                if not request.done():
+                    request.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await asyncio.wait_for(request, 2)
+
+    async def test_cancellation_waits_for_modbus_command_readback_before_close(self) -> None:
+        await self._check_cancelled_modbus_command(readback_fails=False)
+
+    async def test_modbus_failure_after_cancellation_is_logged_and_skips_next_command(self) -> None:
+        await self._check_cancelled_modbus_command(readback_fails=True)
+
+    async def _check_cancelled_modbus_command(self, *, readback_fails: bool) -> None:
+        state = control_loop._ControlState()
+        events: list[str] = []
+        readback_started = asyncio.Event()
+        release_readback = asyncio.Event()
+        register_values = {1: 3, 2: 0, 3: 0, 4: 0, 5: 0}
+
+        async def read(address: int, *, count: int, device_id: int) -> Mock:
+            self.assertEqual((count, device_id), (1, 1))
+            if address == 1 and register_values[1] == 0:
+                readback_started.set()
+                await release_readback.wait()
+                events.append('readback')
+                if readback_fails:
+                    raise TimeoutError('verification timed out')
+            return Mock(registers=[register_values[address]], isError=Mock(return_value=False))
+
+        async def write(address: int, *, values: list[int], device_id: int) -> Mock:
+            self.assertEqual(device_id, 1)
+            register_values[address] = values[0]
+            events.append(f'write {address}')
+            return Mock(isError=Mock(return_value=False))
+
+        client = Mock(read_holding_registers=read, write_registers=write, close=lambda: events.append('close'))
+        connection = ModbusConnection(client)
+        context = RegisterContext(connection, 1, 124, 0)
+        names = ('mode', 'input', 'output', 'grid', 'reserve')
+        registers = {
+            name: WritableModbusRegister(uint16(address, writable=(PERCENTAGE,)), context)
+            for address, name in enumerate(names, 1)
+        }
+        controller = object.__new__(ModbusPowerController)
+        controller._modbus = Modbus({}, registers, (connection,))
+        controller._registers = controller._modbus
+        controller._connection_info = {}
+        controller._StorCtl_Mod, controller._InWRte, controller._OutWRte, controller._ChaGriSet, controller._MinRsvPct = names
+        controller._default_MinRsvPct = 7
+        settings = Settings(
+            controller=ModbusControllerConnection(address='192.0.2.1'),
+            battery_mode=BatteryMode.ENABLE,
+            inverter_mode=InverterMode.ENABLE,
+        )
+        register_manager = control_loop.RegisterManager(
+            control_registers=EMPTY_REGISTER_BANK,
+            get_power_status=control_loop.get_power_status,
+            get_price_now=control_loop.get_price_now,
+            publish=control_loop._publish_register_bank,
+        )
+        with (
+            patch.object(control_loop, '_CONTROL_STATE', state),
+            patch.object(control_loop, '_REGISTERS', register_manager),
+            patch.object(control_loop, '_BANK_MANAGER', new_callable=BankManager),
+            patch.object(control_loop, '_connect_modbus', return_value=controller),
+            patch.object(control_loop, '_wait_for_control_change'),
+            patch.object(control_loop, 'log_error') as log_error,
+            patch.object(controller, 'enable_inverter', new_callable=AsyncMock) as enable_inverter,
+        ):
+            task = asyncio.create_task(control_loop.control_loop(settings=settings, database_write=False))
+            try:
+                await asyncio.wait_for(readback_started.wait(), 2)
+                task.cancel()
+                await asyncio.sleep(0)
+                self.assertEqual(events, ['write 1'])
+            finally:
+                release_readback.set()
+                with self.assertRaises(asyncio.CancelledError):
+                    await asyncio.wait_for(task, 2)
+
+        enable_inverter.assert_not_awaited()
+        if readback_fails:
+            self.assertEqual(events, ['write 1', 'readback', 'close'])
+            self.assertTrue(any('verification timed out' in entry.args[0] for entry in log_error.call_args_list))
+        else:
+            self.assertEqual(events, ['write 1', 'readback', 'write 2', 'write 3', 'write 5', 'close'])
+            log_error.assert_not_called()
 
     async def test_shutdown_budget_reports_stalled_consumer_and_closes_other_delegates(self) -> None:
         state = control_loop._ControlState()
@@ -89,7 +228,9 @@ class ControlLoopShutdownTestCase(unittest.IsolatedAsyncioTestCase):
         )
         state = control_loop._ControlState()
         registers = control_loop.RegisterManager(
-            EMPTY_REGISTER_BANK, control_loop.get_power_status, control_loop.get_price_now,
+            control_registers=EMPTY_REGISTER_BANK,
+            get_power_status=control_loop.get_power_status,
+            get_price_now=control_loop.get_price_now,
         )
         runs: list[dict[str, PowerConsumerManager]] = []
         saved_settings: list[bytes] = []

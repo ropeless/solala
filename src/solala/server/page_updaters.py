@@ -5,12 +5,15 @@ Provides page updaters for NiceGUI pages.
 import asyncio
 from abc import abstractmethod
 from collections.abc import Callable, Sequence
+from contextlib import aclosing
 from datetime import datetime, date
 from enum import Enum
 from functools import partial
+from html import escape
+from itertools import count
 from typing import final, Mapping
 
-from nicegui import ui
+from nicegui import events, ui
 from nicegui.elements.button import Button
 from nicegui.elements.mixins.content_element import ContentElement
 
@@ -23,7 +26,9 @@ from solala.delegates.power_pricer.price import Price
 from solala.delegates.solar_forecaster.solar_forecast import DailySolarForecast, SolarForecast
 from solala.delegates.solar_forecaster.weather_code import WeatherCode
 from solala.logger import LOGGER
-from solala.registers.errors import RegisterValueUnavailable
+from solala.registers.errors import RegisterValueUnavailable, RegisterWriteError
+from solala.registers.register_bank_access import CatalogEntry, RegisterReading, RegisterReference
+from solala.registers.register_constraint import EnumeratedRegisterConstraint
 from solala.registers.types import RegisterValue
 from solala.server.graph_interpolator import GraphingInterpolator
 from solala.server.graphs import ChargeChart, PriceChart, PowerChart, EnergyChart
@@ -239,10 +244,15 @@ class RegistersUpdater(LoopListener):
         self._session = session
         self._on_filter_change = on_filter_change
         control_loop.request_consumer_register_discovery()
-        self._bank = control_loop.get_register_bank()
-        self._values: dict[str, RegisterValue] = {}
-        # Iteration tracks control-loop updates; generation tracks superseding filter reads.
-        self._iteration = 0
+        self._access = control_loop.get_register_bank_access()
+        # Each pencil sends its register reference's page-local token back on click.
+        # Keep tokens stable across refreshes and never reuse them, so a delayed
+        # click cannot open the write dialog for a replacement with the same name.
+        self._pencil_token_sequence = count(1)
+        self._pencil_tokens: dict[RegisterReference, str] = {}
+        self._entries: dict[str, CatalogEntry] = {}
+        self._refresh_catalog()
+        self._readings: dict[str, RegisterReading] = {}
         self._read_generation = 0
         self._read_task: asyncio.Task[None] | None = None
         self._filter = compile_register_filter('')
@@ -259,8 +269,26 @@ class RegistersUpdater(LoopListener):
                 ui.button(
                     icon='close', on_click=lambda: self._input.set_value('')
                 ).props('flat round dense shrink-0')
+                copy_button = ui.button(icon='content_copy').props('flat round dense shrink-0').tooltip('Copy registers')
             self._error = ui.label('invalid pattern').classes('text-red-600 w-full').set_visibility(False)
-        self._registers_element = ui.code(language='nothing').classes('text-sm w-full grow').set_visibility(False)
+        # Browser sanitization strips the pencil buttons. _render escapes all register text.
+        self._registers_element = ui.html(sanitize=False).classes(
+            'text-sm font-mono whitespace-pre w-full grow overflow-auto'
+        ).style('margin-top: 6px').set_visibility(False)
+        self._registers_element.on(
+            'click', self._open_write_dialog,
+            js_handler="""(event) => {
+                const pencil = event.target.closest('button');
+                if (pencil) emit(pencil.value);
+            }""",
+        )
+        self._write_dialog = ui.dialog().props('persistent')
+        self._session.add_cleanup(self._write_dialog.delete)
+        copy_button.on('click', js_handler=f'''() => {{
+            const rows = document.getElementById('c{self._registers_element.id}').children;
+            const text = Array.from(rows, row => row.lastElementChild.textContent).join('\u005c\u005cn');
+            navigator.clipboard?.writeText(text);
+        }}''')
         self._input.on_value_change(lambda event: self.set_filter(event.value))
         self.set_filter(initial_filter, initial=True)
 
@@ -279,6 +307,8 @@ class RegistersUpdater(LoopListener):
         self._error.set_visibility(False)
         self._input.classes(remove='text-red-600')
         self._filter = matcher
+        if not initial:
+            self._refresh_catalog()
         self._render()
         if not initial:
             self._schedule_read()
@@ -289,65 +319,282 @@ class RegistersUpdater(LoopListener):
     async def update(self) -> None:
         if self._session.closed:
             return
-        self._iteration += 1
         control_loop.request_consumer_register_discovery()
-        self._bank = control_loop.get_register_bank()
-        self._values.clear()
-        self._schedule_read()
+        if self._refresh_catalog():
+            self._readings = {
+                name: reading for name, reading in self._readings.items() if self._access.is_current(reading)
+            }
+            self._render()
+        self._schedule_read(reread_cached=True)
 
-    def _schedule_read(self) -> None:
+    def _refresh_catalog(self) -> bool:
+        catalogue = self._access.catalog()
+        if catalogue == tuple(self._entries.values()):
+            return False
+        self._entries = {entry.reference.name: entry for entry in catalogue}
+        tokens: dict[RegisterReference, str] = {}
+        for entry in self._entries.values():
+            if entry.writable:
+                token = self._pencil_tokens.get(entry.reference)
+                if token is None:
+                    token = str(next(self._pencil_token_sequence))
+                tokens[entry.reference] = token
+        self._pencil_tokens = tokens
+        return True
+
+    def _schedule_read(self, *, reread_cached: bool = False) -> None:
         self._read_generation += 1
         if self._read_task is not None and not self._read_task.done():
             self._read_task.cancel()
-        task = asyncio.create_task(self._read_values(self._iteration, self._read_generation))
+        task = asyncio.create_task(self._read_values(self._read_generation, reread_cached=reread_cached))
         self._read_task = task
         self._session.add_task(task)
 
-    async def _read_values(self, iteration: int, generation: int) -> None:
-        bank = self._bank
-        for name in bank:
-            if (iteration != self._iteration or generation != self._read_generation
-                    or bank is not self._bank):
-                return
-            if not self._filter.match(name) or name in self._values:
-                continue
-            try:
-                value = await bank[name].get()
-            except RegisterValueUnavailable:
-                continue
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                # Failed reads may be retried on filter changes within the same iteration.
-                LOGGER.debug('Failed to read register %s', name, exc_info=True)
-                continue
-            if iteration != self._iteration or generation != self._read_generation or bank is not self._bank:
-                return
-            self._values[name] = value
-        if (iteration == self._iteration and generation == self._read_generation
-                and bank is self._bank):
-            self._render()
+    async def _read_values(self, generation: int, *, reread_cached: bool = False) -> None:
+        def is_active() -> bool:
+            return not self._session.closed and generation == self._read_generation
+
+        if not is_active():
+            return
+        references = [entry.reference for name, entry in self._entries.items()
+                      if self._filter.match(name) and (reread_cached or self._current_value(entry) is None)]
+        render_handle: asyncio.Handle | None = None
+
+        def render_completed() -> None:
+            nonlocal render_handle
+            render_handle = None
+            if is_active():
+                self._render()
+
+        try:
+            async with aclosing(self._access.read_many(references)) as readings:
+                async for reading in readings:
+                    if not is_active():
+                        return
+                    name = reading.reference.name
+                    if reading.value is None:
+                        cached = self._readings.get(name)
+                        if cached is None or cached.reference is not reading.reference:
+                            continue
+                        del self._readings[name]
+                    elif self._access.is_current(reading):
+                        self._readings[name] = reading
+                    else:
+                        continue
+                    if render_handle is None:
+                        render_handle = asyncio.get_running_loop().call_soon(render_completed)
+        finally:
+            if render_handle is not None:
+                render_handle.cancel()
+        render_completed()
+
+    def _current_value(self, entry: CatalogEntry) -> RegisterValue | None:
+        reading = self._readings.get(entry.reference.name)
+        if reading is not None and reading.reference is entry.reference and self._access.is_current(reading):
+            return reading.value
+        return None
 
     def _render(self) -> None:
-        names = [name for name in self._bank if self._filter.match(name)]
-        lines: list[str] = []
-        for name in names:
-            if name in self._values:
+        rows: list[str] = []
+        for name, entry in self._entries.items():
+            if not self._filter.match(name):
+                continue
+            rendered = name
+            value = self._current_value(entry)
+            if value is not None:
                 rendered = render_json(
-                    {name: self._values[name]},
+                    {name: value},
                     float_format='.2f',
                     remove_key_underscores=False,
                     remove_value_underscores=False,
+                ) or name
+            icon = ''
+            if entry.writable:
+                token = self._pencil_tokens[entry.reference]
+                icon = (
+                    '<button type="button" class="cursor-pointer p-0 border-0 bg-transparent" '
+                    f'aria-label="Write register" value="{token}">'
+                    '<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">'
+                    '<path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 0 0 0-1.41'
+                    'l-2.34-2.34a1 1 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg>'
+                    '</button>'
                 )
-                lines.append(rendered)
-            else:
-                lines.append(name)
-        content = '\n'.join(lines)
+            rows.append(
+                '<div class="flex items-start gap-1 flex-nowrap">'
+                f'<span class="w-4 shrink-0 select-none">{icon}</span>'
+                f'<span>{escape(rendered)}</span></div>'
+            )
+        content = ''.join(rows)
         if content != self._rendered_content:
             self._registers_element.set_content(content)
             self._rendered_content = content
         self._loading_element.set_visibility(False)
         self._registers_element.set_visibility(True)
+
+    def _open_write_dialog(self, event: events.GenericEventArguments) -> None:
+        token = event.args
+        if self._session.closed or self._write_dialog.value or not isinstance(token, str):
+            return
+        entry = next((current for current in self._access.catalog()
+                      if current.writable and self._pencil_tokens.get(current.reference) == token), None)
+        if entry is None:
+            return
+        reference = entry.reference
+        name = reference.name
+        register_type = entry.register_type
+
+        enumeration = next((constraint for constraint in entry.constraints
+                            if isinstance(constraint, EnumeratedRegisterConstraint)), None)
+        if enumeration is not None:
+            choices, choice_labels = enumeration.values, enumeration.labels
+        elif register_type is bool:
+            choices, choice_labels = (True, False), ('True', 'False')
+        else:
+            choices, choice_labels = (), ()
+        dialog = self._write_dialog
+        writing = False
+        refresh_task: asyncio.Task[None] | None = None
+
+        def show_register_changed() -> None:
+            write_error.set_text('Register changed. Cancel and reopen the dialog.')
+            write_error.set_visibility(True)
+            write_button.disable()
+
+        def cancel() -> None:
+            if not writing:
+                dialog.value = False
+
+        def validate() -> RegisterValue | None:
+            try:
+                if isinstance(value_input, ui.radio):
+                    selected = value_input.value
+                    if selected is None:
+                        error.classes(add='invisible')
+                        value_input.classes(remove='text-red-600')
+                        write_button.disable()
+                        return None
+                    value = choices[selected]
+                else:
+                    value = register_type(value_input.value)
+                self._access.validate_write(reference, value)
+            except RegisterValueUnavailable:
+                show_register_changed()
+                return None
+            except (TypeError, ValueError):
+                error.classes(remove='invisible')
+                value_input.classes(add='text-red-600')
+                write_button.disable()
+                return None
+            error.classes(add='invisible')
+            value_input.classes(remove='text-red-600')
+            write_button.set_enabled(not writing)
+            return value
+
+        async def refresh_after_write_error() -> None:
+            async with aclosing(self._access.read_many((reference,))) as readings:
+                reading = await anext(readings, None)
+            if (self._session.closed or reading is None or reading.value is None
+                    or not self._access.is_current(reading)):
+                return
+            if self._entries.get(name) is entry:
+                self._readings[name] = reading
+                self._render()
+            if dialog.value and not current_value_label.is_deleted:
+                current_value_label.set_text(f'Current value: {reading.value!r}')
+
+        async def write() -> None:
+            nonlocal writing, refresh_task
+            if self._session.closed or not dialog.value or write_button.is_deleted or writing:
+                return
+            value = validate()
+            if value is None:
+                return
+            writing = True
+            if refresh_task is not None:
+                refresh_task.cancel()
+                refresh_task = None
+            write_error.set_visibility(False)
+            write_details.set_visibility(False)
+            write_details.value = False
+            write_details.clear()
+            value_input.disable()
+            write_button.disable()
+            cancel_button.disable()
+            try:
+                await self._access.write(reference, value)
+            except RegisterValueUnavailable:
+                if not self._session.closed:
+                    show_register_changed()
+            except RegisterWriteError as error_details:
+                if not self._session.closed:
+                    write_error.set_text(str(error_details))
+                    write_error.set_visibility(True)
+                    if error_details.diagnostics:
+                        with write_details:
+                            for diagnostic in error_details.diagnostics:
+                                ui.label(diagnostic).classes('break-all whitespace-pre-wrap')
+                        write_details.set_visibility(True)
+                    current_value_label.set_text('Current value: Unavailable')
+                    self._render()
+                    task = asyncio.create_task(refresh_after_write_error())
+                    refresh_task = task
+                    self._session.add_task(task)
+            except Exception:
+                LOGGER.exception('Failed to write register %s', name)
+                if not self._session.closed:
+                    write_error.set_text('Write failed')
+                    write_error.set_visibility(True)
+            else:
+                if not self._session.closed:
+                    dialog.value = False
+                    self._session.refresh(self)
+            finally:
+                writing = False
+                if not self._session.closed and dialog.value:
+                    value_input.enable()
+                    cancel_button.enable()
+                    validate()
+
+        dialog.clear()
+        with dialog, ui.card().classes('w-full').style('max-width: 520px'):
+            ui.label('Write register').classes('text-h6')
+            ui.label(name).classes('font-mono break-all')
+            ui.label(f'Type: {register_type.__name__}')
+            for constraint in entry.constraints:
+                if constraint is not enumeration:
+                    ui.label(constraint.description)
+            current = self._current_value(entry)
+            current_text = 'Unavailable' if current is None else repr(current)
+            current_value_label = ui.label(f'Current value: {current_text}').classes('break-all')
+            value_input: ui.input | ui.radio
+            if enumeration is None and register_type is not bool:
+                initial = '' if current is None else str(current)
+                value_input = ui.input('Value', value=initial).props('outlined autofocus').classes('w-full')
+            else:
+                options = dict(enumerate(choice_labels))
+                disabled_choices: list[int] = []
+                initial_choice = None
+                for index, choice in enumerate(choices):
+                    try:
+                        self._access.validate_write(reference, choice)
+                    except (TypeError, ValueError):
+                        disabled_choices.append(index)
+                    else:
+                        if initial_choice is None and choice == current:
+                            initial_choice = index
+                value_input = ui.radio(options, value=initial_choice).props('aria-label="Value"').classes('w-full')
+                if disabled_choices:
+                    # Quasar receives the option indices generated by NiceGUI.
+                    value_input.props[':option-disable'] = f'option => {disabled_choices}.includes(option.value)'
+            error = ui.label('invalid input').classes('text-red-600')
+            write_error = ui.label().classes('text-red-600').set_visibility(False)
+            write_details = ui.expansion('Details').classes('w-full').set_visibility(False)
+            with ui.row().classes('w-full justify-end'):
+                cancel_button = ui.button('Cancel', on_click=cancel).props('flat')
+                write_button = ui.button('Write', on_click=write)
+        value_input.on_value_change(lambda: validate())
+        validate()
+        dialog.open()
 
 
 async def _fetch_price_forecast() -> Sequence[Price]:

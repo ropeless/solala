@@ -322,15 +322,17 @@ class MatterPowerConsumer(PowerConsumer):
         return value
 
     async def _set_switch(self, on: bool) -> None:
-        await self._request(
-            'device_command',
-            node_id=self._node_id,
-            endpoint_id=self._endpoint_id,
-            cluster_id=6,
-            command_name='On' if on else 'Off',
-            payload={},
-        )
-        await self._attributes_cache.invalidate()
+        try:
+            await self._request(
+                'device_command',
+                node_id=self._node_id,
+                endpoint_id=self._endpoint_id,
+                cluster_id=6,
+                command_name='On' if on else 'Off',
+                payload={},
+            )
+        finally:
+            await self._attributes_cache.invalidate()
 
     async def get_registers(self) -> RegisterBank:
         bank = self._register_bank
@@ -349,7 +351,7 @@ class MatterPowerConsumer(PowerConsumer):
                         except TypeError:
                             continue
                         if key == f'{self._endpoint_id}/6/0' and register_type is bool:
-                            registers[key] = self._switch_register()
+                            registers[key] = self.switch_register
                         else:
                             registers[key] = CallRegister(
                                 partial(self._raw_register_value, key), register_type,

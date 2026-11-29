@@ -89,7 +89,7 @@ class DummyPowerConsumer(PowerConsumer):
             'current': CallRegister(lambda: self.current, float),
             'energy': CallRegister(lambda: self.energy, float),
             'uptime': CallRegister(lambda: self.uptime, float),
-            'switch': self._switch_register(),
+            'switch': self.switch_register,
         })
 
     @property
