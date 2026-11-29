@@ -11,6 +11,7 @@ from solala.logger import LOGGER
 from solala.registers.register import CallRegister, Register
 from solala.registers.register_bank import RegisterBank
 from solala.registers.types import RegisterType, RegisterValue, resolve_register_type
+from solala.utils.async_rlock import AsyncRLock
 from solala.utils.json_extras import JSONDict
 from solala.utils.math_extra import safe_divide
 from solala.utils.micro_cache import AsyncMicroCache
@@ -115,7 +116,7 @@ class MatterPowerConsumer(PowerConsumer):
         self._headers = {'Authorization': f'Bearer {token}'} if token is not None else {}
         self._session: aiohttp.ClientSession | None = None
         self._ws: aiohttp.ClientWebSocketResponse | None = None
-        self._lock = asyncio.Lock()
+        self._lock = AsyncRLock()
         self._request_id = 0
         self._attributes_cache = AsyncMicroCache(self.__fetch_node_attributes, cache_duration)
         self._register_bank_lock = asyncio.Lock()
@@ -364,14 +365,14 @@ class MatterPowerConsumer(PowerConsumer):
         return self._connection_info
 
     async def _disconnect(self) -> None:
-        ws, session = self._ws, self._session
-        self._ws = None
-        self._session = None
-        if ws is not None:
-            await ws.close()
-        if session is not None:
-            await session.close()
+        async with self._lock:
+            ws, session = self._ws, self._session
+            self._ws = None
+            self._session = None
+            if ws is not None:
+                await ws.close()
+            if session is not None:
+                await session.close()
 
     async def close(self) -> None:
-        async with self._lock:
-            await self._disconnect()
+        await self._disconnect()

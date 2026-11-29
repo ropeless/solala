@@ -32,6 +32,7 @@ from solala.server.page_updaters import BatteryButtonUpdater, InverterButtonUpda
     SolarForecastUpdater, PriceForecastUpdater, ChartUpdater, StatusUpdater, RegistersUpdater
 from solala.server.ui_state import UIState, UIStateStorage
 from solala.server.units_lookup import CONNECTION_UNITS, PARAMETERS_UNITS, CONSTANTS_UNITS
+from solala.utils.async_rlock import AsyncRLock
 from solala.utils.json_extras import JSONDict, render_json
 
 # --------------------------------------------------------------------
@@ -428,7 +429,7 @@ class TabSelector:
         self.active_session: PageSession | None = None
         self.colours: Colours = colours
         self._build_task: asyncio.Task[None] | None = None
-        self._transition_lock = asyncio.Lock()
+        self._transition_lock = AsyncRLock()
 
     def restore_state(self, state: UIState) -> None:
         """
@@ -448,7 +449,7 @@ class TabSelector:
             if tab_name == self.active_tab:
                 return
 
-            await self._close_active_session()
+            await self.close_active_session(flush_filter=True)
             self.content_container.clear()
             self.active_tab = tab_name
             self._state.tab = tab_name
@@ -505,13 +506,6 @@ class TabSelector:
             self.active_session = session
             self._build_task = asyncio.create_task(self._build_tab(tab_name, session))
 
-    async def close_active_session(self) -> None:
-        """
-        Close the active tab session, serialised with tab transitions.
-        """
-        async with self._transition_lock:
-            await self._close_active_session(flush_filter=False)
-
     async def _cancel_active_build(self) -> None:
         """
         Cancel and await an unfinished tab construction task.
@@ -527,22 +521,23 @@ class TabSelector:
         except asyncio.CancelledError:
             pass
 
-    async def _close_active_session(self, *, flush_filter: bool = True) -> None:
+    async def close_active_session(self, *, flush_filter: bool = False) -> None:
         """
-        Stop tab construction and release resources owned by its session.
+        Stop tab construction and release session resources, serialised with tab transitions.
 
         Args:
             flush_filter: Persist the final filter during tab navigation; skip
                 browser storage when the client is disconnecting.
         """
-        await self._cancel_active_build()
-        if self.active_session is not None:
-            session = self.active_session
-            self.active_session = None
-            await session.close()
-            if flush_filter and self.active_tab == 'Registers':
-                # Flush the final filter after cancelling any pending session-owned save.
-                await self._state_storage.save(self._state)
+        async with self._transition_lock:
+            await self._cancel_active_build()
+            if self.active_session is not None:
+                session = self.active_session
+                self.active_session = None
+                await session.close()
+                if flush_filter and self.active_tab == 'Registers':
+                    # Flush the final filter after cancelling any pending session-owned save.
+                    await self._state_storage.save(self._state)
 
     async def _build_tab(self, tab_name: str, session: PageSession) -> None:
         """

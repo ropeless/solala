@@ -15,6 +15,8 @@ from solala.server.page_session import PageSession
 from solala.server.page_updaters import (
     ChartUpdater, InverterButtonUpdater, PriceForecastUpdater, SolarForecastUpdater, StatusUpdater,
 )
+from solala.server.server_gui import TabSelector
+from solala.server.ui_state import UIState, UIStateStorage
 from solala.utils.json_extras import JSONValue
 
 
@@ -33,6 +35,51 @@ def _fake_echart(options: dict[str, JSONValue]) -> MagicMock:
     chart.options = options
     chart.classes.return_value = chart
     return chart
+
+
+class TabSelectorTestCase(unittest.IsolatedAsyncioTestCase):
+    """
+    Verify tab navigation and disconnect persist the Registers filter appropriately.
+    """
+
+    def setUp(self) -> None:
+        self.storage = MagicMock(spec=UIStateStorage)
+        with patch('solala.server.server_gui.ui'):
+            self.selector = TabSelector(_test_colours(), MagicMock(), MagicMock(), self.storage)
+        self.selector.buttons.clear()
+        self.selector.builder.update(Registers=AsyncMock(), Graphs=AsyncMock())
+        self.state = UIState(tab='Registers', register_filter='battery')
+        self.selector.restore_state(self.state)
+        self.session = MagicMock(spec=PageSession)
+        self.addAsyncCleanup(self.selector.close_active_session)
+
+    async def test_navigation_saves_filter_before_changing_tabs(self) -> None:
+        saved: list[tuple[str, str]] = []
+
+        async def save(state: UIState) -> None:
+            self.session.close.assert_awaited_once()
+            saved.append((state.tab, state.register_filter))
+
+        next_session = MagicMock(spec=PageSession)
+        with patch('solala.server.server_gui.PageSession', side_effect=[self.session, next_session]):
+            await self.selector.select_tab('Registers')
+            self.storage.save.side_effect = save
+            await asyncio.wait_for(self.selector.select_tab('Graphs'), timeout=1)
+
+        self.assertEqual(saved, [('Registers', 'battery'), ('Graphs', 'battery')])
+        self.assertEqual(self.selector.active_tab, 'Graphs')
+        self.assertIs(self.selector.active_session, next_session)
+
+    async def test_disconnect_closes_session_without_saving_filter(self) -> None:
+        with patch('solala.server.server_gui.PageSession', return_value=self.session):
+            await self.selector.select_tab('Registers')
+        self.storage.save.reset_mock()
+
+        await self.selector.close_active_session()
+
+        self.session.close.assert_awaited_once()
+        self.storage.save.assert_not_awaited()
+        self.assertIsNone(self.selector.active_session)
 
 
 class InverterButtonTestCase(unittest.IsolatedAsyncioTestCase):

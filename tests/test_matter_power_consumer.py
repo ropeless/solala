@@ -36,10 +36,10 @@ class MatterPowerConsumerTestCase(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0.001)
             return aiohttp.WSMessage(aiohttp.WSMsgType.TEXT, '{"event": "attribute_updated"}', '')
 
-        socket = Mock(send_json=AsyncMock(), receive=AsyncMock(side_effect=receive))
+        socket = Mock(send_json=AsyncMock(), receive=AsyncMock(side_effect=receive), close=AsyncMock())
         with (
             patch.object(consumer, '_ensure_connected', return_value=socket),
-            patch.object(consumer, '_disconnect') as disconnect,
+            patch.object(consumer, '_ws', socket),
         ):
             done, pending = await asyncio.wait(
                 [task := asyncio.create_task(consumer._request('get_nodes'))], timeout=0.5,
@@ -50,7 +50,7 @@ class MatterPowerConsumerTestCase(unittest.IsolatedAsyncioTestCase):
             self.assertIn(task, done, 'Matter request kept waiting after its deadline')
             with self.assertRaises(TimeoutError):
                 task.result()
-            disconnect.assert_awaited_once()
+            socket.close.assert_awaited_once()
 
     async def test_status_converts_milliunits(self) -> None:
         status = await self.consumer.get_status()
