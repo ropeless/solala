@@ -1,8 +1,6 @@
 import asyncio
-import tempfile
 import unittest
 from datetime import timedelta
-from pathlib import Path
 from unittest.mock import AsyncMock, Mock, create_autospec, patch
 
 from solala.control import control_loop
@@ -25,6 +23,7 @@ from solala.settings import (
     ConsumerConnection, DatabaseConnection, DummyConsumerConnection, DummyControllerConnection,
     DummyPricerConnection, DummySolarForecasterConnection, ModbusControllerConnection, Settings,
 )
+from tests.unittest_fixture import temporary_fixture_directory
 
 
 class ControlLoopShutdownTestCase(unittest.IsolatedAsyncioTestCase):
@@ -245,7 +244,7 @@ class ControlLoopShutdownTestCase(unittest.IsolatedAsyncioTestCase):
             control_loop.exit_control_loop()
 
         with (
-            tempfile.TemporaryDirectory() as directory,
+            temporary_fixture_directory() as directory,
             patch.object(control_loop, '_CONTROL_STATE', state),
             patch.object(control_loop, '_REGISTERS', registers),
             patch.object(control_loop, '_control_loop', side_effect=main_loop),
@@ -257,7 +256,7 @@ class ControlLoopShutdownTestCase(unittest.IsolatedAsyncioTestCase):
             patch.object(control_loop, 'log_info') as log_info,
             patch.object(control_loop, 'log_error') as log_error,
         ):
-            settings_path = Path(directory) / 'settings.json'
+            settings_path = directory / 'settings.json'
             settings_path.write_text(settings.model_dump_json(), encoding='utf-8')
 
             for run, pool in enumerate(pools, start=1):
@@ -363,7 +362,7 @@ class ControlLoopShutdownTestCase(unittest.IsolatedAsyncioTestCase):
                     control_loop.exit_control_loop()
 
                 with (
-                    tempfile.TemporaryDirectory() as directory,
+                    temporary_fixture_directory() as directory,
                     patch.object(control_loop, '_CONTROL_STATE', state),
                     patch.object(control_loop, '_REGISTERS'),
                     patch.object(control_loop, '_control_loop', side_effect=main_loop),
@@ -371,7 +370,7 @@ class ControlLoopShutdownTestCase(unittest.IsolatedAsyncioTestCase):
                     patch.object(control_loop, 'log_info'),
                     patch.object(control_loop, 'log_error'),
                 ):
-                    settings_path = Path(directory) / 'settings.json'
+                    settings_path = directory / 'settings.json'
                     settings_path.write_bytes(original)
                     if fallback_fails:
                         with self.assertRaisesRegex(control_loop.ControlLoopError, 'forecaster'):

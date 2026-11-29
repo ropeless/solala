@@ -21,6 +21,11 @@ After applying the fix, rerun the test and confirm that it passes.
 - Keep test inputs and fixtures under `src/` or `tests/`.
 - Keep generated fixtures in a unique directory created with
   `tempfile.TemporaryDirectory()` outside the checkout, and clean it up after the test.
+  Use `tests.unittest_fixture.temporary_fixture_directory()` as a context manager
+  or register it with `self.enterContext()`. The helper takes the temporary parent
+  from the first non-empty value of `TMPDIR`, `TEMP`, and `TMP`. If all three are
+  unset, it uses `/tmp` on Unix and reports a configuration error on Windows.
+  The parent must resolve outside the checkout.
 - Limit file access to repository fixtures and temporary directories owned by the test.
 - Unit tests and the code they exercise must neither write to stdout or
   stderr nor require input from stdin. The one exception is that the test runner may report results.

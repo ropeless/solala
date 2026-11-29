@@ -1,11 +1,52 @@
 """
-Test array and dictionary comparison helpers.
+Test temporary fixture directories, assertions, and suite loading.
 """
 
+import os
+from pathlib import Path
 from types import SimpleNamespace
+from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from tests.unittest_fixture import Fixture, make_suit
+from tests.unittest_fixture import Fixture, make_suit, temporary_fixture_directory
+
+
+class TemporaryFixtureDirectoryTests(TestCase):
+    """
+    Verify temporary fixture isolation and cleanup.
+    """
+
+    def test_creates_unique_directories_and_removes_their_contents(self) -> None:
+        """
+        Keep simultaneous fixtures outside the checkout and remove them on exit.
+        """
+        checkout = Path(__file__).resolve().parents[1]
+        with (
+            patch('tests.unittest_fixture.tempfile.gettempdir', side_effect=AssertionError('Unexpected temp probe')),
+            temporary_fixture_directory() as first,
+            temporary_fixture_directory() as second,
+        ):
+            self.assertNotEqual(first, second)
+            for directory in (first, second):
+                self.assertFalse(directory.resolve().is_relative_to(checkout))
+                (directory / 'fixture.txt').touch()
+
+        self.assertFalse(first.exists())
+        self.assertFalse(second.exists())
+
+    def test_rejects_temporary_parent_inside_checkout(self) -> None:
+        """
+        Reject a temporary parent inside the checkout before creating a fixture.
+        """
+        with (
+            patch.dict(os.environ, {'TMPDIR': str(Path(__file__).resolve().parent)}),
+            patch('tests.unittest_fixture.tempfile.gettempdir', side_effect=AssertionError('Unexpected temp probe')),
+            patch('tests.unittest_fixture.tempfile.TemporaryDirectory') as create_directory,
+            self.assertRaisesRegex(RuntimeError, 'inside the checkout'),
+            temporary_fixture_directory(),
+        ):
+            self.fail('Created a fixture inside the checkout')
+        create_directory.assert_not_called()
 
 
 class NestedArrayComparisonTests(Fixture):

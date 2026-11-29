@@ -2,12 +2,11 @@
 Test module discovery for the custom unittest runner.
 """
 
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
 from tests import all_tests
+from tests.unittest_fixture import temporary_fixture_directory
 
 
 class TestModuleDiscovery(TestCase):
@@ -19,8 +18,7 @@ class TestModuleDiscovery(TestCase):
         """
         Include nested Python tests and ignore similarly named data files.
         """
-        directory = self.enterContext(TemporaryDirectory())
-        root = Path(directory)
+        root = self.enterContext(temporary_fixture_directory())
         nested = root / 'nested'
         nested.mkdir()
         (nested / '__init__.py').touch()

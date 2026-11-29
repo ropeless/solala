@@ -1,8 +1,6 @@
 import asyncio
 import unittest
 from contextlib import aclosing
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, patch
 
 from solala.control import control_loop
@@ -18,6 +16,7 @@ from solala.registers.register_bank import RegisterBank
 from solala.registers.register_constraint import PERCENTAGE, enum_ints_coded
 from solala.registers.types import RegisterValue
 from solala.settings import DummyConsumerConnection, DummyControllerConnection, DummyPricerConnection, Settings
+from tests.unittest_fixture import temporary_fixture_directory
 
 
 class _WritableRegister(WritableRegister):
@@ -277,7 +276,7 @@ class BankManagerControlLoopTestCase(unittest.IsolatedAsyncioTestCase):
         await self._check_failed_controller_close(replace=True)
 
     async def _check_failed_controller_close(self, *, replace: bool) -> None:
-        settings_path = Path(self.enterContext(TemporaryDirectory())) / 'settings.json'
+        settings_path = self.enterContext(temporary_fixture_directory()) / 'settings.json'
         self.state.settings_persistence.path = settings_path
         connection = DummyControllerConnection()
         self.enterContext(patch.object(DummyPowerController, 'get_registers',

@@ -3,9 +3,13 @@ Provide suite assembly and additional assertions for unittest tests.
 """
 
 import math
+import os
+import tempfile
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sized
+from contextlib import contextmanager
 from importlib import import_module as _import
 from itertools import zip_longest
+from pathlib import Path
 from typing import Any, SupportsFloat, SupportsIndex
 from unittest import \
     TestCase, \
@@ -15,6 +19,28 @@ from unittest import \
 from unittest.main import TestProgram
 
 import numpy as np
+
+
+@contextmanager
+def temporary_fixture_directory() -> Iterator[Path]:
+    """
+    Create a unique fixture directory outside the checkout and clean it up on exit.
+
+    Raises:
+        RuntimeError: No temporary parent is configured or it is inside the checkout.
+    """
+    checkout = Path(__file__).resolve().parents[1]
+    configured_parent = os.getenv('TMPDIR') or os.getenv('TEMP') or os.getenv('TMP')
+    if not configured_parent:
+        if os.name == 'nt':
+            raise RuntimeError('Set TMPDIR, TEMP, or TMP to a temporary directory outside the checkout')
+        configured_parent = '/tmp'
+    parent = Path(configured_parent).resolve()
+    if parent.is_relative_to(checkout):
+        raise RuntimeError(f'Test fixture temporary parent is inside the checkout: {parent}')
+
+    with tempfile.TemporaryDirectory(dir=parent) as directory:
+        yield Path(directory)
 
 
 def test_main() -> TestProgram:

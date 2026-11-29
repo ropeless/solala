@@ -1,5 +1,4 @@
 import asyncio
-import tempfile
 import unittest
 from datetime import timedelta
 from pathlib import Path
@@ -15,6 +14,7 @@ from solala.settings import (
     DatabaseConnection, DummyConsumerConnection, DummyControllerConnection, DummyPricerConnection,
     DummySolarForecasterConnection, Settings,
 )
+from tests.unittest_fixture import temporary_fixture_directory
 
 
 class SettingsPersistenceTestCase(unittest.IsolatedAsyncioTestCase):
@@ -24,9 +24,8 @@ class SettingsPersistenceTestCase(unittest.IsolatedAsyncioTestCase):
 
     async def asyncSetUp(self) -> None:
         self.state = control_loop._ControlState()
-        self.tempdir = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tempdir.cleanup)
-        self.settings_path = Path(self.tempdir.name) / 'settings.json'
+        directory = self.enterContext(temporary_fixture_directory())
+        self.settings_path = directory / 'settings.json'
         self.state.settings_persistence.path = self.settings_path
         state_patch = patch.object(control_loop, '_CONTROL_STATE', self.state)
         state_patch.start()

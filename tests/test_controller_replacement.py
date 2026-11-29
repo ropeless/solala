@@ -1,7 +1,5 @@
 import asyncio
 import unittest
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, patch
 
 from solala.control import control_loop
@@ -13,6 +11,7 @@ from solala.delegates.power_controller.power_controller import PowerController
 from solala.registers.bank_manager import BankManager
 from solala.registers.register_bank import EMPTY_REGISTER_BANK
 from solala.settings import DummyControllerConnection, ModbusControllerConnection, Settings
+from tests.unittest_fixture import temporary_fixture_directory
 
 
 class ControllerReplacementTestCase(unittest.IsolatedAsyncioTestCase):
@@ -23,7 +22,7 @@ class ControllerReplacementTestCase(unittest.IsolatedAsyncioTestCase):
     async def test_cancellation_during_installation_finishes_reset_and_save(self) -> None:
         state = self._isolated_state()
         self.addAsyncCleanup(control_loop.disconnect_controller)
-        settings_path = Path(self.enterContext(TemporaryDirectory())) / 'settings.json'
+        settings_path = self.enterContext(temporary_fixture_directory()) / 'settings.json'
         state.settings_persistence.path = settings_path
         settings = DummyControllerConnection()
         await state.control.update(ControlUpdate(battery_mode=BatteryMode.FORCE_CHARGE))
