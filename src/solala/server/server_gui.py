@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import date
 from functools import partial
 from itertools import chain
-from typing import Coroutine, Any, Mapping
+from typing import Mapping
 
 from nicegui import ui, app, events
 from nicegui.element import Element
@@ -128,20 +128,20 @@ async def _ui_control_buttons(session: PageSession) -> None:
         for button in policy_buttons:
             button.classes('wide')
 
-        updater = BatteryButtonUpdater(battery_mode_buttons, battery_policy_buttons)
+        updater = BatteryButtonUpdater(battery_mode_buttons, battery_policy_buttons, session)
         # Wait for the initial button state before subscribing to loop updates.
         await session.refresh(updater)
         await session.add_control_listener(updater)
 
-        updater = InverterButtonUpdater(inverter_mode_buttons, inverter_policy_buttons)
+        updater = InverterButtonUpdater(inverter_mode_buttons, inverter_policy_buttons, session)
         # Wait for the initial button state before subscribing to loop updates.
         await session.refresh(updater)
         await session.add_control_listener(updater)
 
 
-def _infographic_click(
+async def _infographic_click(
         element: events.GenericEventArguments,
-        select_tab: Callable[[str], Coroutine[Any, Any, None]],
+        select_tab: Callable[[str], Awaitable[None]],
 ) -> None:
     """
     Navigate to the price or solar tab when its infographic region is clicked.
@@ -152,9 +152,9 @@ def _infographic_click(
     """
     click_id: str | None = element.args
     if click_id == CLICK_ID_GRID:
-        asyncio.create_task(select_tab(_PRICE_TAB))
+        await select_tab(_PRICE_TAB)
     elif click_id == CLICK_ID_SUN:
-        asyncio.create_task(select_tab(_SOLAR_TAB))
+        await select_tab(_SOLAR_TAB)
     elif click_id in (CLICK_ID_INVERTER, CLICK_ID_HOME, CLICK_ID_BATTERY):
         # More may be implemented in the future
         pass
@@ -430,6 +430,7 @@ class TabSelector:
         self.colours: Colours = colours
         self._build_task: asyncio.Task[None] | None = None
         self._transition_lock = AsyncRLock()
+        self._client_deleted = False
 
     def restore_state(self, state: UIState) -> None:
         """
@@ -446,15 +447,22 @@ class TabSelector:
             restored_day: Date restored after a browser refresh, if available.
         """
         async with self._transition_lock:
-            if tab_name == self.active_tab:
+            if self._client_deleted:
+                return
+            current_session = self.active_session
+            if tab_name == self.active_tab and current_session is not None and not current_session.closed:
                 return
 
             await self.close_active_session(flush_filter=True)
+            if self._client_deleted:
+                return
             self.content_container.clear()
             self.active_tab = tab_name
             self._state.tab = tab_name
             self._state.displayed_day = restored_day if tab_name in (_SOLAR_TAB, 'Graphs') else None
             await self._state_storage.save(self._state)
+            if self._client_deleted:
+                return
 
             for name, button in self.buttons.items():
                 if name == tab_name:
@@ -465,8 +473,13 @@ class TabSelector:
                     button.props('color=white text-color=black', remove='aria-current')
                     button.classes(remove='solala-tab-button-active')
 
+            async def select_from_session(target_tab: str) -> None:
+                async with self._transition_lock:
+                    if self.active_session is session and not session.closed:
+                        await self.select_tab(target_tab)
+
             async def save_day(day: date) -> None:
-                if self.active_session is session:
+                if self.active_session is session and not session.closed:
                     self._state.displayed_day = day
                     await self._state_storage.save(self._state)
 
@@ -490,12 +503,12 @@ class TabSelector:
                     session.add_task(task)
 
             async def save_legend(chart: str, selected: dict[str, bool]) -> None:
-                if self.active_session is session:
+                if self.active_session is session and not session.closed:
                     self._state.graph_series[chart] = selected.copy()
                     await self._state_storage.save(self._state)
 
             session = PageSession(
-                self.colours, self.select_tab,
+                self.colours, select_from_session,
                 initial_day=restored_day,
                 on_day_change=save_day if tab_name in (_SOLAR_TAB, 'Graphs') else None,
                 graph_series=self._state.graph_series,
@@ -511,15 +524,27 @@ class TabSelector:
         Cancel and await an unfinished tab construction task.
         """
         task = self._build_task
+        if task is not None and not task.done():
+            if not task.cancelling():
+                task.cancel()
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                caller = asyncio.current_task()
+                if caller is not None and caller.cancelling():
+                    raise
         self._build_task = None
-        if task is None or task.done():
-            return
 
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
+    def close_deleted_client(self) -> Awaitable[None]:
+        """
+        Stop UI work synchronously before NiceGUI removes the client elements.
+        """
+        self._client_deleted = True
+        if self.active_session is not None:
+            self.active_session.stop()
+        if self._build_task is not None and not self._build_task.cancelling():
+            self._build_task.cancel()
+        return self.close_active_session()
 
     async def close_active_session(self, *, flush_filter: bool = False) -> None:
         """
@@ -527,15 +552,15 @@ class TabSelector:
 
         Args:
             flush_filter: Persist the final filter during tab navigation; skip
-                browser storage when the client is disconnecting.
+                browser storage when the client is being deleted.
         """
         async with self._transition_lock:
             await self._cancel_active_build()
             if self.active_session is not None:
                 session = self.active_session
-                self.active_session = None
                 await session.close()
-                if flush_filter and self.active_tab == 'Registers':
+                self.active_session = None
+                if flush_filter and not self._client_deleted and self.active_tab == 'Registers':
                     # Flush the final filter after cancelling any pending session-owned save.
                     await self._state_storage.save(self._state)
 
@@ -565,10 +590,12 @@ async def root_page() -> None:
     """
     Initialise the root page and select its initial tab.
 
-    The active session is closed when the NiceGUI client disconnects.
+    The active session is closed when NiceGUI deletes the client.
     """
     ui.add_head_html(_HEAD_HTML)
-    colours: Colours = await css_colours()  # must come directly after add_head_html.
+    colours = await css_colours()  # must come directly after add_head_html.
+    if colours is None:
+        return
 
     with ui.element('div').classes('solala-page'):
         alarm_container = _page_header()
@@ -583,8 +610,8 @@ async def root_page() -> None:
     with alarm_container:
         master_alarm = MasterAlarm(tab_selector.select_tab)
 
-    ui.context.client.on_disconnect(master_alarm.close)
-    ui.context.client.on_disconnect(tab_selector.close_active_session)
+    ui.context.client.on_delete(master_alarm.close)
+    ui.context.client.on_delete(tab_selector.close_deleted_client)
     state = await state_storage.load()
     tab_selector.restore_state(state)
     await tab_selector.select_tab(state.tab, restored_day=state.displayed_day)

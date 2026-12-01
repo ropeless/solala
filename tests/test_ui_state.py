@@ -56,6 +56,7 @@ class UIStateTestCase(unittest.TestCase):
     def test_missing_fields(self) -> None:
         self.assertEqual(UIState.from_dict({}, TABS, DEFAULT_TAB), UIState(tab=DEFAULT_TAB))
 
+
 class UIStateStorageTestCase(unittest.IsolatedAsyncioTestCase):
     """
     Verify browser sessionStorage access without relying on a UI slot.
@@ -70,6 +71,14 @@ class UIStateStorageTestCase(unittest.IsolatedAsyncioTestCase):
         self.client.run_javascript.return_value = None
         self.assertEqual(await self.storage.load(), UIState(tab=DEFAULT_TAB))
         self.assertIn('sessionStorage.getItem', self.client.run_javascript.await_args.args[0])
+
+    async def test_load_timeout_uses_the_default_tab(self) -> None:
+        self.client.run_javascript.side_effect = TimeoutError('browser did not respond')
+
+        with self.assertLogs('solala', level='WARNING'):
+            state = await self.storage.load()
+
+        self.assertEqual(state, UIState(tab=DEFAULT_TAB))
 
     async def test_load_saved_state(self) -> None:
         state = UIState(tab='Graphs', displayed_day=date(2026, 11, 18))

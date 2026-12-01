@@ -6,6 +6,7 @@ from typing import Self
 
 from nicegui.client import Client
 
+from solala.logger import LOGGER
 from solala.utils.json_extras import JSONDict
 
 _STORAGE_KEY = 'solala_ui_state'
@@ -106,15 +107,19 @@ class UIStateStorage:
         """
         Load the current browser tab's saved UI state.
         """
-        value = await self._client.run_javascript(
-            f'''(() => {{
-                try {{
-                    return JSON.parse(sessionStorage.getItem({_STORAGE_KEY!r}) || 'null');
-                }} catch {{
-                    return null;
-                }}
-            }})()'''
-        )
+        try:
+            value = await self._client.run_javascript(
+                f'''(() => {{
+                    try {{
+                        return JSON.parse(sessionStorage.getItem({_STORAGE_KEY!r}) || 'null');
+                    }} catch {{
+                        return null;
+                    }}
+                }})()'''
+            )
+        except TimeoutError:
+            LOGGER.warning('Timed out loading browser UI state')
+            value = None
         return UIState.from_dict(value, self._valid_tabs, self._default_tab)
 
     async def save(self, state: UIState) -> None:
@@ -126,6 +131,9 @@ class UIStateStorage:
         """
         async with self._save_lock:
             payload = json.dumps(state.to_dict())
-            await self._client.run_javascript(
-                f'sessionStorage.setItem({_STORAGE_KEY!r}, {json.dumps(payload)})'
-            )
+            try:
+                await self._client.run_javascript(
+                    f'sessionStorage.setItem({_STORAGE_KEY!r}, {json.dumps(payload)})'
+                )
+            except TimeoutError:
+                LOGGER.warning('Timed out saving browser UI state')

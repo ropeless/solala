@@ -1,5 +1,6 @@
 import asyncio
 import unittest
+import weakref
 from collections.abc import Awaitable, Callable
 from unittest.mock import patch
 
@@ -160,6 +161,86 @@ class SessionListenerTestCase(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(RuntimeError, 'closed page session'):
             await registration_task
         self.assertEqual(registered, [])
+
+    async def test_cancelled_close_caller_does_not_abandon_remaining_cleanup(self) -> None:
+        session = PageSession(None, self._select_no_tab)  # type: ignore[arg-type]
+        started = asyncio.Event()
+        release = asyncio.Event()
+        remaining = asyncio.Event()
+
+        async def wait_for_cleanup() -> None:
+            started.set()
+            await release.wait()
+
+        session.add_cleanup(remaining.set)
+        session.add_cleanup(wait_for_cleanup)
+        first = asyncio.create_task(session.close())
+        second = asyncio.create_task(session.close())
+        try:
+            await asyncio.wait_for(started.wait(), timeout=1)
+            first.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await first
+            self.assertFalse(second.done())
+        finally:
+            release.set()
+            await second
+
+        self.assertTrue(remaining.is_set())
+
+    @staticmethod
+    async def _select_no_tab(_name: str) -> None:
+        pass
+
+    async def test_session_releases_completed_background_tasks(self) -> None:
+        session = PageSession(None, self._select_no_tab)  # type: ignore[arg-type]
+        self.addAsyncCleanup(session.close)
+        task = asyncio.create_task(asyncio.sleep(0))
+        session.add_task(task)
+        task_ref = weakref.ref(task)
+        await task
+        del task
+        await asyncio.sleep(0)
+
+        self.assertIsNone(task_ref())
+
+    async def test_stop_cancels_background_work_before_it_starts(self) -> None:
+        session = PageSession(None, self._select_no_tab)  # type: ignore[arg-type]
+        self.addAsyncCleanup(session.close)
+        ran = asyncio.Event()
+
+        async def background() -> None:
+            ran.set()
+
+        task = asyncio.create_task(background())
+        session.add_task(task)
+        session.stop()
+        await asyncio.sleep(0)
+
+        self.assertFalse(ran.is_set())
+        self.assertTrue(task.cancelled())
+
+    async def test_background_failure_is_reported_while_session_is_open(self) -> None:
+        session = PageSession(None, self._select_no_tab)  # type: ignore[arg-type]
+        self.addAsyncCleanup(session.close)
+        error = RuntimeError('register read failed')
+        started = asyncio.Event()
+
+        async def background() -> None:
+            started.set()
+            raise error
+
+        task = asyncio.create_task(background())
+        session.add_task(task)
+        try:
+            with self.assertLogs('solala', level='ERROR') as logs:
+                await asyncio.wait_for(started.wait(), timeout=1)
+                await asyncio.sleep(0)
+            details = logs.records[0].exc_info
+            assert details is not None
+            self.assertIs(details[1], error)
+        finally:
+            task.exception()
 
     async def test_task_added_after_close_is_cancelled(self) -> None:
         async def select_tab(_name: str) -> None:

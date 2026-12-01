@@ -39,19 +39,23 @@ class _GuiLogHandler(logging.Handler):
             record: Log record to display and retain.
         """
         try:
-            # Format the log message using the handler's formatter
             msg = self.format(record)
-            with self._lock:
-                # Push the message to the NiceGUI UI element
-                for ui_log in self._log_elements:
+        except (OSError, ValueError, RuntimeError):
+            self.handleError(record)
+            return
+
+        with self._lock:
+            self._history.append(msg)
+            while len(self._history) > Constants.MAX_LOG_HISTORY:
+                self._history.pop(0)
+
+            self._log_elements = [element for element in self._log_elements if not element.is_deleted]
+            for ui_log in self._log_elements:
+                try:
                     with ui_log:
                         ui.label(msg).classes('solala-log-line')
-                # Add to history
-                self._history.append(msg)
-                while len(self._history) > Constants.MAX_LOG_HISTORY:
-                    self._history.pop(0)
-        except (IOError, ValueError, RuntimeError):
-            self.handleError(record)
+                except (OSError, ValueError, RuntimeError):
+                    self.handleError(record)
 
     def add(self, element: Element) -> None:
         """

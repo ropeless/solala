@@ -70,8 +70,10 @@ class InverterButtonUpdater(LoopListener):
             self,
             mode_buttons: Mapping[InverterMode, Button],
             policy_buttons: Mapping[InverterPolicy, Button],
+            session: PageSession,
     ) -> None:
         super().__init__()
+        self._session = session
         self._mode_buttons = mode_buttons
         self._policy_buttons = policy_buttons
 
@@ -91,11 +93,15 @@ class InverterButtonUpdater(LoopListener):
         )
 
     async def _click(self, mode: InverterMode | None, policy: InverterPolicy) -> None:
+        if self._session.closed:
+            return
         controls = control_loop.get_control_settings()
         if mode is None:
             await controls.update(ControlUpdate(inverter_policy=policy))
         else:
             await controls.request_inverter_mode(mode)
+        if self._session.closed:
+            return
         _button_visual_update(
             self._mode_buttons,
             self._policy_buttons,
@@ -123,8 +129,10 @@ class BatteryButtonUpdater(LoopListener):
             self,
             mode_buttons: Mapping[BatteryMode, Button],
             policy_buttons: Mapping[BatteryPolicy, Button],
+            session: PageSession,
     ) -> None:
         super().__init__()
+        self._session = session
         self._mode_buttons = mode_buttons
         self._policy_buttons = policy_buttons
 
@@ -144,11 +152,15 @@ class BatteryButtonUpdater(LoopListener):
         )
 
     async def _click(self, mode: BatteryMode | None, policy: BatteryPolicy) -> None:
+        if self._session.closed:
+            return
         controls = control_loop.get_control_settings()
         if mode is None:
             await controls.update(ControlUpdate(battery_policy=policy))
         else:
             await controls.request_battery_mode(mode)
+        if self._session.closed:
+            return
         _button_visual_update(
             self._mode_buttons,
             self._policy_buttons,
@@ -283,7 +295,7 @@ class RegistersUpdater(LoopListener):
             }""",
         )
         self._write_dialog = ui.dialog().props('persistent')
-        self._session.add_cleanup(self._write_dialog.delete)
+        self._session.add_cleanup(self._delete_write_dialog)
         copy_button.on('click', js_handler=f'''() => {{
             const rows = document.getElementById('c{self._registers_element.id}').children;
             const text = Array.from(rows, row => row.lastElementChild.textContent).join('\u005c\u005cn');
@@ -291,6 +303,10 @@ class RegistersUpdater(LoopListener):
         }}''')
         self._input.on_value_change(lambda event: self.set_filter(event.value))
         self.set_filter(initial_filter, initial=True)
+
+    def _delete_write_dialog(self) -> None:
+        if not self._write_dialog.is_deleted:
+            self._write_dialog.delete()
 
     def set_filter(self, pattern: str, *, initial: bool = False) -> None:
         """

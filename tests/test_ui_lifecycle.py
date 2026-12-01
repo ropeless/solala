@@ -5,17 +5,21 @@ from datetime import UTC, date, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
+from nicegui import Client, core, ui
+
 from solala.control.control_settings import ControlSettings, ControlUpdate
-from solala.control.control_mode import ControlMode, InverterMode, InverterPolicy
+from solala.control.control_mode import BatteryMode, ControlMode, InverterMode, InverterPolicy
+from solala.control.loop_listener import LoopListener
 from solala.delegates.power_pricer.price import Price
 from solala.server.css_colours import Colours
 from solala.server.day_navigator import DayNavigator
 from solala.server.graphs import PowerChart, EnergyChart
 from solala.server.page_session import PageSession
 from solala.server.page_updaters import (
-    ChartUpdater, InverterButtonUpdater, PriceForecastUpdater, SolarForecastUpdater, StatusUpdater,
+    BatteryButtonUpdater, ChartUpdater, InverterButtonUpdater, PriceForecastUpdater,
+    SolarForecastUpdater, StatusUpdater,
 )
-from solala.server.server_gui import TabSelector
+from solala.server.server_gui import TabSelector, root_page
 from solala.server.ui_state import UIState, UIStateStorage
 from solala.utils.json_extras import JSONValue
 
@@ -44,8 +48,9 @@ class TabSelectorTestCase(unittest.IsolatedAsyncioTestCase):
 
     def setUp(self) -> None:
         self.storage = MagicMock(spec=UIStateStorage)
+        self.content = MagicMock()
         with patch('solala.server.server_gui.ui'):
-            self.selector = TabSelector(_test_colours(), MagicMock(), MagicMock(), self.storage)
+            self.selector = TabSelector(_test_colours(), MagicMock(), self.content, self.storage)
         self.selector.buttons.clear()
         self.selector.builder.update(Registers=AsyncMock(), Graphs=AsyncMock())
         self.state = UIState(tab='Registers', register_filter='battery')
@@ -70,6 +75,132 @@ class TabSelectorTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.selector.active_tab, 'Graphs')
         self.assertIs(self.selector.active_session, next_session)
 
+    async def test_navigation_waits_for_cleanup_after_prior_switch_is_cancelled(self) -> None:
+        await self.selector.select_tab('Registers')
+        await asyncio.sleep(0)
+        outgoing = self.selector.active_session
+        assert outgoing is not None
+        self.content.clear.reset_mock()
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def cleanup() -> None:
+            started.set()
+            await release.wait()
+
+        outgoing.add_cleanup(cleanup)
+        first = asyncio.create_task(self.selector.select_tab('Graphs'))
+        await asyncio.wait_for(started.wait(), timeout=1)
+        first.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await first
+
+        second = asyncio.create_task(self.selector.select_tab('Graphs'))
+        try:
+            await asyncio.sleep(0)
+            self.content.clear.assert_not_called()
+        finally:
+            release.set()
+            await asyncio.wait_for(second, timeout=1)
+
+        self.content.clear.assert_called_once_with()
+        self.assertEqual(self.selector.active_tab, 'Graphs')
+
+    async def test_cancelled_navigation_does_not_interrupt_build_teardown(self) -> None:
+        build_started = asyncio.Event()
+        teardown_started = asyncio.Event()
+        release = asyncio.Event()
+        finished = asyncio.Event()
+
+        async def build(_content: object, _session: PageSession) -> None:
+            build_started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                teardown_started.set()
+                await release.wait()
+                finished.set()
+
+        self.selector.builder['Graphs'] = build
+        await self.selector.select_tab('Graphs')
+        await asyncio.wait_for(build_started.wait(), timeout=1)
+        first = asyncio.create_task(self.selector.select_tab('Registers'))
+        await asyncio.wait_for(teardown_started.wait(), timeout=1)
+        first.cancel()
+        try:
+            with self.assertRaises(asyncio.CancelledError):
+                await first
+            self.assertFalse(finished.is_set())
+        finally:
+            release.set()
+            await self.selector.close_active_session()
+
+        self.assertTrue(finished.is_set())
+
+    async def test_tab_selection_retries_after_cancelled_state_save(self) -> None:
+        started = asyncio.Event()
+
+        async def save(_state: UIState) -> None:
+            started.set()
+            await asyncio.Future()
+
+        self.storage.save.side_effect = save
+        selection = asyncio.create_task(self.selector.select_tab('Graphs'))
+        await asyncio.wait_for(started.wait(), timeout=1)
+        selection.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await selection
+        self.storage.save.side_effect = None
+
+        await self.selector.select_tab('Graphs')
+
+        self.assertIsNotNone(self.selector.active_session)
+
+    async def test_queued_navigation_from_replaced_tab_does_not_override_selection(self) -> None:
+        await self.selector.select_tab('Registers')
+        source = self.selector.active_session
+        assert source is not None
+        self.selector.builder['Solar'] = AsyncMock()
+        save_started = asyncio.Event()
+        release_save = asyncio.Event()
+
+        async def save(state: UIState) -> None:
+            if state.tab == 'Graphs':
+                save_started.set()
+                await release_save.wait()
+
+        self.storage.save.side_effect = save
+        transition = asyncio.create_task(self.selector.select_tab('Graphs'))
+        await asyncio.wait_for(save_started.wait(), timeout=1)
+        queued = asyncio.create_task(source.select_tab('Solar'))
+        try:
+            await asyncio.sleep(0)
+        finally:
+            release_save.set()
+            await asyncio.gather(transition, queued)
+
+        self.assertEqual(self.selector.active_tab, 'Graphs')
+
+    async def test_browser_storage_timeout_does_not_leave_selected_tab_blank(self) -> None:
+        client = MagicMock()
+        client.run_javascript = AsyncMock(side_effect=[TimeoutError('browser did not respond'), None])
+        storage = UIStateStorage(client, {'Graphs', 'Registers'}, 'Registers')
+        with patch('solala.server.server_gui.ui'):
+            selector = TabSelector(_test_colours(), MagicMock(), MagicMock(), storage)
+        self.addAsyncCleanup(selector.close_active_session)
+        selector.buttons.clear()
+        graphs, registers = AsyncMock(), AsyncMock()
+        selector.builder.update(Graphs=graphs, Registers=registers)
+
+        with self.assertLogs('solala', level='WARNING'):
+            await selector.select_tab('Graphs')
+        await asyncio.sleep(0)
+        graphs.assert_awaited_once()
+
+        await selector.select_tab('Registers')
+        await asyncio.sleep(0)
+        registers.assert_awaited_once()
+
     async def test_disconnect_closes_session_without_saving_filter(self) -> None:
         with patch('solala.server.server_gui.PageSession', return_value=self.session):
             await self.selector.select_tab('Registers')
@@ -82,12 +213,159 @@ class TabSelectorTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.selector.active_session)
 
 
-class InverterButtonTestCase(unittest.IsolatedAsyncioTestCase):
+class RootPageLifecycleTestCase(unittest.IsolatedAsyncioTestCase):
+
+    async def asyncSetUp(self) -> None:
+        self.client = Client(ui.page('/'))
+        self.enterContext(patch.object(core, 'loop', asyncio.get_running_loop()))
+        self.addAsyncCleanup(self._delete_client)
+        self.handle_exception = self.enterContext(patch.object(core.app, 'handle_exception'))
+        self.storage = MagicMock(spec=UIStateStorage)
+        self.storage.load.return_value = UIState(tab='Price')
+        self.enterContext(patch('solala.server.server_gui.css_colours', return_value=_test_colours()))
+        self.enterContext(patch('solala.server.server_gui.UIStateStorage', return_value=self.storage))
+        alarm_type = self.enterContext(patch('solala.server.server_gui.MasterAlarm'))
+        self.alarm = alarm_type.return_value
+        self.build = self.enterContext(patch.object(TabSelector, '_build_tab'))
+        with self.client:
+            await root_page()
+        await asyncio.sleep(0)
+
+        alarm_call = alarm_type.call_args
+        assert alarm_call is not None
+        self.select_tab = alarm_call.args[0]
+        build_call = self.build.await_args
+        assert build_call is not None
+        self.session: PageSession = build_call.args[1]
+        self.addAsyncCleanup(self.session.close)
+        self.storage.save.reset_mock()
+
+    async def _delete_client(self) -> None:
+        if not self.client.is_deleted:
+            self.client.delete()
+            await asyncio.sleep(0)
+
+    async def test_socket_disconnect_preserves_session_and_alarm(self) -> None:
+        """
+        Keep the same page live when its browser socket can still reconnect.
+        """
+        for handler in self.client.disconnect_handlers:
+            self.client.safe_invoke(handler)
+        await asyncio.sleep(0)
+
+        self.handle_exception.assert_not_called()
+        self.assertFalse(self.session.closed)
+        self.alarm.close.assert_not_called()
+
+    async def test_client_deletion_closes_session_before_queued_refresh(self) -> None:
+        """
+        Discard queued refreshes and release the page after NiceGUI deletes it.
+        """
+        listener = MagicMock(spec=LoopListener)
+        cleanup = asyncio.Event()
+        self.session.add_cleanup(cleanup.set)
+        refresh = self.session.refresh(listener)
+
+        self.client.delete()
+        await refresh
+
+        self.handle_exception.assert_not_called()
+        listener.update.assert_not_awaited()
+        await asyncio.wait_for(cleanup.wait(), timeout=1)
+        self.assertTrue(self.session.closed)
+        self.alarm.close.assert_called_once_with()
+        self.storage.save.assert_not_awaited()
+
+    async def test_deleted_client_does_not_build_tab_after_state_save(self) -> None:
+        """
+        Stop a tab switch if client deletion happens while its state is being saved.
+        """
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def save(_state: UIState) -> None:
+            started.set()
+            await release.wait()
+
+        self.storage.save.side_effect = save
+        navigation = asyncio.create_task(self.select_tab('Graphs'))
+        try:
+            await asyncio.wait_for(started.wait(), timeout=1)
+            self.client.delete()
+        finally:
+            release.set()
+            await navigation
+
+        self.build.assert_awaited_once()
+        self.handle_exception.assert_not_called()
+
+    async def test_client_deletion_cancels_ready_tab_build(self) -> None:
+        """
+        Cancel an in-flight build even when its next step is already queued.
+        """
+        started = asyncio.Event()
+        resume = asyncio.Event()
+        render = MagicMock()
+
+        async def build(_name: str, _session: PageSession) -> None:
+            started.set()
+            await resume.wait()
+            render()
+
+        self.build.side_effect = build
+        await self.select_tab('Graphs')
+        await asyncio.wait_for(started.wait(), timeout=1)
+
+        resume.set()
+        self.client.delete()
+        await asyncio.sleep(0)
+
+        render.assert_not_called()
+        self.handle_exception.assert_not_called()
+
+
+class ControlButtonTestCase(unittest.IsolatedAsyncioTestCase):
     """
-    Verify selection and status updates for the fixed-limit mode button.
+    Verify control button requests, rendering, and tab ownership.
     """
 
+    async def test_queued_battery_click_is_ignored_after_tab_stops(self) -> None:
+        session = PageSession(_test_colours(), AsyncMock())
+        self.addAsyncCleanup(session.close)
+        button = MagicMock()
+        BatteryButtonUpdater({BatteryMode.DISABLE: button}, {}, session)
+        click = button.on_click.call_args.args[0]
+        controls = MagicMock(spec=ControlSettings)
+
+        with patch('solala.server.page_updaters.control_loop.get_control_settings', return_value=controls):
+            queued = asyncio.create_task(click())
+            session.stop()
+            await queued
+
+        controls.request_battery_mode.assert_not_awaited()
+
+    async def test_inverter_click_does_not_render_after_tab_stops(self) -> None:
+        session = PageSession(_test_colours(), AsyncMock())
+        self.addAsyncCleanup(session.close)
+        button = MagicMock()
+        InverterButtonUpdater({InverterMode.FIXED_LIMIT: button}, {}, session)
+        click = button.on_click.call_args.args[0]
+        controls = MagicMock(spec=ControlSettings)
+
+        async def request(_mode: InverterMode) -> None:
+            session.stop()
+
+        controls.request_inverter_mode.side_effect = request
+        button.props.reset_mock()
+        with patch('solala.server.page_updaters.control_loop.get_control_settings', return_value=controls):
+            await click()
+
+        controls.request_inverter_mode.assert_awaited_once_with(InverterMode.FIXED_LIMIT)
+        button.props.assert_not_called()
+
     async def test_fixed_limit_button_selects_manual_mode(self) -> None:
+        session = PageSession(_test_colours(), AsyncMock())
+        self.addAsyncCleanup(session.close)
         fixed_limit = MagicMock()
         fixed_limit.text = 'FIXED LIMIT'
         zero_export = MagicMock()
@@ -97,6 +375,7 @@ class InverterButtonTestCase(unittest.IsolatedAsyncioTestCase):
         updater = InverterButtonUpdater(
             {InverterMode.FIXED_LIMIT: fixed_limit, InverterMode.ZERO_EXPORT: zero_export},
             {InverterPolicy.NEG_FEED_IN_ZERO_EXPORT: policy},
+            session,
         )
         click = fixed_limit.on_click.call_args.args[0]
 
@@ -229,6 +508,25 @@ class PageLifecycleTestCase(unittest.IsolatedAsyncioTestCase):
     """
     Ensure page-owned work is stopped before UI resources are discarded.
     """
+
+    async def test_root_page_stops_if_client_is_deleted_while_loading_colours(self) -> None:
+        """
+        A deleted NiceGUI client resolves the browser colour query with no result.
+        """
+        client = Client(ui.page('/'))
+
+        async def load_colours(*_args: object, **_kwargs: object) -> None:
+            client.delete()
+
+        with (
+            client,
+            patch.object(client, 'run_javascript', side_effect=load_colours),
+            patch('solala.server.server_gui._page_header') as page_header,
+        ):
+            await root_page()
+
+        self.assertTrue(client.is_deleted)
+        page_header.assert_not_called()
 
     async def test_failed_price_refresh_drains_sibling_before_pending_refresh(self) -> None:
         """
@@ -498,6 +796,68 @@ class PageLifecycleTestCase(unittest.IsolatedAsyncioTestCase):
         await session.close()
         cleanup.assert_called_once_with()
 
+    async def test_date_picker_closes_and_applies_selection_on_first_click(self) -> None:
+        initial = date(2026, 11, 26)
+        selected = date(2026, 12, 10)
+        selection_saved = asyncio.Event()
+
+        async def save_day(day: date) -> None:
+            if day == selected:
+                selection_saved.set()
+
+        self.enterContext(patch.object(core, 'loop', asyncio.get_running_loop()))
+        client = Client(ui.page('/'))
+        self.addCleanup(client.delete)
+        with client:
+            navigator = DayNavigator(on_day_change=save_day)
+            await navigator.set_day(initial)
+            navigator._dialog.open()
+            navigator._date_picker.value = selected.isoformat()
+            try:
+                await asyncio.wait_for(selection_saved.wait(), timeout=1)
+                self.assertEqual(navigator._day, selected)
+                self.assertFalse(navigator._dialog.value)
+            finally:
+                navigator._dialog.close()
+                await asyncio.sleep(0)
+
+    async def test_opening_date_picker_does_not_replay_a_stale_date(self) -> None:
+        initial = date(2026, 11, 26)
+        newer = date(2026, 12, 10)
+        save_day = AsyncMock()
+        self.enterContext(patch.object(core, 'loop', asyncio.get_running_loop()))
+        client = Client(ui.page('/'))
+        self.addCleanup(client.delete)
+        with client:
+            navigator = DayNavigator(on_day_change=save_day)
+            await navigator.set_day(initial)
+            save_day.reset_mock()
+            navigator._show_dialog()
+            await navigator.set_day(newer)
+            await asyncio.sleep(0)
+
+        self.assertEqual(navigator._day, newer)
+        save_day.assert_awaited_once_with(newer)
+
+    async def test_queued_day_change_is_ignored_after_tab_content_is_deleted(self) -> None:
+        initial = date(2026, 11, 26)
+        save_day = AsyncMock()
+        self.enterContext(patch.object(core, 'loop', asyncio.get_running_loop()))
+        client = Client(ui.page('/'))
+        self.addCleanup(client.delete)
+        with client, ui.column() as container:
+            navigator = DayNavigator(on_day_change=save_day)
+            await navigator.set_day(initial)
+        save_day.reset_mock()
+
+        change_day = asyncio.create_task(navigator.change_day(1))
+        container.clear()
+        with self.assertNoLogs('nicegui', level='WARNING'):
+            await change_day
+
+        self.assertEqual(navigator._day, initial)
+        save_day.assert_not_awaited()
+
     async def test_navigator_keeps_slides_aligned_while_first_save_waits(self) -> None:
         """
         Verify the carousel stays aligned across overlapping selections and saves.
@@ -512,7 +872,7 @@ class PageLifecycleTestCase(unittest.IsolatedAsyncioTestCase):
         navigator = DayNavigator.__new__(DayNavigator)
         navigator._day = today
         navigator._focus_slide = 0
-        carousel = MagicMock()
+        carousel = MagicMock(is_deleted=False)
         carousel.value = 0
         navigator._carousel = carousel
 
@@ -572,7 +932,7 @@ class PageLifecycleTestCase(unittest.IsolatedAsyncioTestCase):
         navigator._on_day_change = save_day
         left, focus, right = MagicMock(), MagicMock(), MagicMock()
         navigator._updaters = (focus, right, left)
-        carousel = MagicMock()
+        carousel = MagicMock(is_deleted=False)
         carousel.value = 1
         navigator._carousel = carousel
 

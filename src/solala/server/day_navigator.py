@@ -1,4 +1,3 @@
-import asyncio
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import date, timedelta
 
@@ -226,6 +225,9 @@ class DayNavigator:
         Args:
             day: Date to display.
         """
+        if self._carousel.is_deleted:
+            return
+
         # This is how many days are being requested to change from the current day.
         # If this is -1, 0, or +1 then there is not much to do. Otherwise, we
         # will need to change all three slides.
@@ -390,32 +392,25 @@ class DayNavigator:
         # Restore default carousel props
         self._carousel.props(_CAROUSEL_PROPS)
 
-    async def _show_dialog(self) -> None:
+    def _show_dialog(self) -> None:
         """
         Open the date picker, synchronising its value with the selected day.
         """
-        cur_date = self._day.isoformat()
-        if cur_date != self._date_picker.value:
-            # This will cause the dialogue to open
-            self._date_picker.value = cur_date
-            await asyncio.sleep(0)
-        else:
-            await self._dialog.open()
+        if not self._dialog.value:
+            self._date_picker.value = self._day.isoformat()
+            self._dialog.open()
 
-    async def _dialog_day_changed(self, event: events.ValueChangeEventArguments) -> None:
+    def _dialog_day_changed(self, event: events.ValueChangeEventArguments) -> Awaitable[None] | None:
+        # Check synchronously, while setting the picker's initial value still has the dialog closed.
+        if self._carousel.is_deleted or not self._dialog.value:
+            return None
+        _ = self._dialog.close()
         if event.value:
-            selected_date = date.fromisoformat(event.value)
-        else:
-            # The picker has cleared its selection.
-            selected_date = self._day
-
-        await self._dialog.close()
-
-        if selected_date != self._day:
-            await self.set_day(selected_date)
+            return self.set_day(date.fromisoformat(event.value))
+        return None
 
     async def _handle_key(self, e: events.KeyEventArguments) -> None:
-        if e.action.keydown:
+        if not self._carousel.is_deleted and e.action.keydown:
             if e.key.arrow_right:
                 self._carousel_next()
             elif e.key.arrow_left:

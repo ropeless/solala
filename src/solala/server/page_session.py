@@ -50,13 +50,17 @@ class _SessionListener:
         finally:
             self._task = None
 
-    async def close(self) -> None:
-        # Mark closed before yielding, including for already captured snapshots.
+    def stop(self) -> None:
+        if self._closed:
+            return
         self._closed = True
-        task = self._task
-        if task is not None:
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+        if self._task is not None:
+            self._task.cancel()
+
+    async def close(self) -> None:
+        self.stop()
+        if self._task is not None:
+            await asyncio.gather(self._task, return_exceptions=True)
 
 
 class PageSession:
@@ -101,6 +105,8 @@ class PageSession:
         self.on_register_filter_change = on_register_filter_change
         self._listeners: dict[LoopListener, _SessionListener] = {}
         self._cleanup: list[Callable[[], Awaitable[None] | None]] = []
+        self._close_task: asyncio.Task[None] | None = None
+        self._tasks: set[asyncio.Task[None]] = set()
         self._closed: bool = False
         self._colours: Colours = colours
         self._select_tab: Callable[[str], Awaitable[None]] = select_tab
@@ -225,19 +231,18 @@ class PageSession:
         Args:
             task: Task owned by the page session.
         """
+        task.add_done_callback(self._task_finished)
         if self._closed:
             task.cancel()
-            return
+        else:
+            self._tasks.add(task)
 
-        async def cancel_task() -> None:
-            if not task.done():
-                task.cancel()
-                try:
-                    await task
-                except asyncio.CancelledError:
-                    pass
-
-        self.add_cleanup(cancel_task)
+    def _task_finished(self, task: asyncio.Task[None]) -> None:
+        self._tasks.discard(task)
+        if not task.cancelled():
+            error = task.exception()
+            if error is not None:
+                LOGGER.error('Page background task failed', exc_info=error)
 
     def add_timer(self, timer: _CancellableTimer) -> None:
         """
@@ -257,16 +262,35 @@ class PageSession:
         """
         await self._select_tab(tab_name)
 
-    async def close(self) -> None:
+    def stop(self) -> None:
         """
-        Release registered resources in reverse registration order.
-
-        Clean-up exceptions are logged and remaining callbacks still run.
-        Subsequent calls have no effect.
+        Cancel active page work and block new work before the UI is removed.
         """
         if self._closed:
             return
         self._closed = True
+        for listener in self._listeners.values():
+            listener.stop()
+        for task in self._tasks:
+            if not task.done() and not task.cancelling():
+                task.cancel()
+
+    async def close(self) -> None:
+        """
+        Stop refreshes and release registered resources in reverse registration order.
+
+        Clean-up exceptions are logged and remaining callbacks still run.
+        Concurrent callers wait for the same cleanup, which survives caller cancellation.
+        """
+        self.stop()
+        task = self._close_task or asyncio.create_task(self._run_cleanup())
+        self._close_task = task
+        if task is not asyncio.current_task():
+            await asyncio.shield(task)
+
+    async def _run_cleanup(self) -> None:
+        if self._tasks:
+            await asyncio.gather(*self._tasks, return_exceptions=True)
         while self._cleanup:
             cleanup = self._cleanup.pop()
             try:

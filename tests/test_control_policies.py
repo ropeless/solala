@@ -7,6 +7,7 @@ from solala.constants import Constants
 from solala.control.control_settings import ControlUpdate
 from solala.control.control_mode import BatteryMode, BatteryPolicy, InverterMode, InverterPolicy
 from solala.delegates.power_pricer.price import Price
+from solala.server.page_session import PageSession
 from solala.server.page_updaters import InverterButtonUpdater
 
 control_loop = importlib.import_module('solala.control.control_loop')
@@ -33,11 +34,11 @@ class ControlPolicyTestCase(unittest.IsolatedAsyncioTestCase):
             disable_export_price_threshold=-5,
             enable_export_price_threshold=5,
         ))
-        self.state_patch = patch.object(control_loop, '_CONTROL_STATE', self.state)
+        self.state_patch = patch('solala.control.control_loop._CONTROL_STATE', self.state)
         self.state_patch.start()
         self.addCleanup(self.state_patch.stop)
         self.price_mock = AsyncMock()
-        self.price_patch = patch.object(control_loop, 'get_price_now', self.price_mock)
+        self.price_patch = patch('solala.control.control_loop.get_price_now', self.price_mock)
         self.price_patch.start()
         self.addCleanup(self.price_patch.stop)
 
@@ -93,6 +94,7 @@ class ControlPolicyTestCase(unittest.IsolatedAsyncioTestCase):
         updater = InverterButtonUpdater(
             {InverterMode.ENABLE: enable, InverterMode.ZERO_EXPORT: zero_export},
             {InverterPolicy.NEG_FEED_IN_ZERO_EXPORT: MagicMock()},
+            MagicMock(spec=PageSession, closed=False),
         )
         for price, expected in [
             (-5, InverterMode.ENABLE),
@@ -141,7 +143,7 @@ class ControlPolicyTestCase(unittest.IsolatedAsyncioTestCase):
         await self.state.control.update(ControlUpdate(inverter_policy=InverterPolicy.NEG_FEED_IN_ZERO_EXPORT))
         self.controller.fixed_limit.reset_mock()
 
-        with patch.object(control_loop.LOGGER, 'exception'):
+        with patch('solala.control.control_loop.LOGGER'):
             self.price_mock.side_effect = RuntimeError('price lookup failed')
             await self.step(100, 0)
             self.price_mock.side_effect = None
@@ -187,7 +189,6 @@ class ControlPolicyTestCase(unittest.IsolatedAsyncioTestCase):
         self.controller.force_charge.assert_awaited_once()
         self.controller.zero_export.assert_awaited_once_with(change_duration=Constants.CONTROL_DURATION)
 
-
     async def test_battery_price_failure_preserves_mode_and_inverter_keep_alive(self) -> None:
         """
         Battery price failure must preserve the effective battery mode and allow inverter safety commands.
@@ -200,10 +201,10 @@ class ControlPolicyTestCase(unittest.IsolatedAsyncioTestCase):
         self.state.prev_control.control_mode.inverter_mode = InverterMode.ZERO_EXPORT
         self.price_mock.side_effect = RuntimeError('battery price lookup failed')
 
-        with patch.object(control_loop.LOGGER, 'exception') as log_exception:
+        with patch('solala.control.control_loop.LOGGER') as logger:
             async with control_loop._connections_state():
                 await control_loop._control_step(self.state)
-        log_exception.assert_called_once()
+        logger.exception.assert_called_once()
 
         self.controller.enable_battery.assert_not_awaited()
         self.controller.force_charge.assert_not_awaited()
@@ -229,10 +230,10 @@ class ControlPolicyTestCase(unittest.IsolatedAsyncioTestCase):
         self.state.prev_control.control_mode.inverter_mode = InverterMode.ZERO_EXPORT
         self.price_mock.side_effect = RuntimeError('price lookup failed')
 
-        with patch.object(control_loop.LOGGER, 'exception') as log_exception:
+        with patch('solala.control.control_loop.LOGGER') as logger:
             async with control_loop._connections_state():
                 await control_loop._control_step(self.state)
-        log_exception.assert_called_once()
+        logger.exception.assert_called_once()
 
         self.controller.zero_export.assert_awaited_once_with(
             change_duration=Constants.CONTROL_DURATION
@@ -247,7 +248,7 @@ class ControlPolicyTestCase(unittest.IsolatedAsyncioTestCase):
         await self.state.control.update(ControlUpdate(inverter_mode=InverterMode.ZERO_EXPORT))
         self.controller.zero_export.side_effect = [RuntimeError('command failed'), None]
 
-        with patch.object(control_loop.LOGGER, 'exception') as log_exception:
+        with patch('solala.control.control_loop.LOGGER') as logger:
             await self.step(100, 100)
             self.assertEqual(self.state.prev_control.control_mode.inverter_mode, InverterMode.ZERO_EXPORT)
             self.assertEqual(self.state.prev_control.inverter_commanded_mode, InverterMode.UNKNOWN)
@@ -256,7 +257,7 @@ class ControlPolicyTestCase(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(self.controller.zero_export.await_count, 2)
         self.controller.zero_export.assert_awaited_with(change_duration=Constants.CONTROL_DURATION)
-        log_exception.assert_called_once()
+        logger.exception.assert_called_once()
         self.assertEqual(self.state.health.severity, control_loop.Severity.LIVE)
         self.assertEqual(self.state.prev_control.inverter_commanded_mode, InverterMode.ZERO_EXPORT)
 
@@ -264,14 +265,14 @@ class ControlPolicyTestCase(unittest.IsolatedAsyncioTestCase):
         await self.state.control.update(ControlUpdate(inverter_mode=InverterMode.FIXED_LIMIT, fixed_limit_pct=37.125))
         self.controller.fixed_limit.side_effect = [RuntimeError('command failed'), None, None]
 
-        with patch.object(control_loop.LOGGER, 'exception') as log_exception:
+        with patch('solala.control.control_loop.LOGGER') as logger:
             await self.step(100, 100)
             effective = await control_loop.get_control_mode()
             self.assertEqual(effective.inverter_mode, InverterMode.FIXED_LIMIT)
             self.assertEqual(effective.fixed_limit_pct, 37.125)
             self.assertEqual(self.state.prev_control.inverter_commanded_mode, InverterMode.UNKNOWN)
             self.assertEqual(self.state.health.severity, control_loop.Severity.WARNING)
-            self.assertIn('37.125%', log_exception.call_args.args[0])
+            self.assertIn('37.125%', logger.exception.call_args.args[0])
             await self.step(100, 100)
 
         self.assertEqual(self.state.health.severity, control_loop.Severity.LIVE)
@@ -326,7 +327,7 @@ class ControlPolicyTestCase(unittest.IsolatedAsyncioTestCase):
         await self.state.control.update(ControlUpdate(inverter_mode=InverterMode.DISABLE))
         self.controller.disable_inverter.side_effect = [RuntimeError('command failed'), None]
 
-        with patch.object(control_loop.LOGGER, 'exception') as log_exception:
+        with patch('solala.control.control_loop.LOGGER') as logger:
             await self.step(100, 100)
             self.assertEqual(self.state.prev_control.control_mode.inverter_mode, InverterMode.DISABLE)
             self.assertEqual(self.state.prev_control.inverter_commanded_mode, InverterMode.UNKNOWN)
@@ -335,7 +336,7 @@ class ControlPolicyTestCase(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(self.controller.disable_inverter.await_count, 2)
         self.controller.disable_inverter.assert_awaited_with(change_duration=Constants.CONTROL_DURATION)
-        log_exception.assert_called_once()
+        logger.exception.assert_called_once()
         self.assertEqual(self.state.health.severity, control_loop.Severity.LIVE)
         self.assertEqual(self.state.prev_control.inverter_commanded_mode, InverterMode.DISABLE)
 

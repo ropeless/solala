@@ -23,7 +23,7 @@ class Colours:
     demand_window: str
 
 
-async def css_colours() -> Colours:
+async def css_colours() -> Colours | None:
     """
     Retrieve theme colours from the current NiceGUI client's browser.
 
@@ -31,9 +31,10 @@ async def css_colours() -> Colours:
     This function requires an active NiceGUI client context.
 
     Returns:
-        Loaded CSS colour values for the Solala interface.
+        Loaded CSS colour values, or None if the client was deleted.
     """
-    colour_dict = await ui.run_javascript("""
+    client = ui.context.client
+    colour_dict = await client.run_javascript("""
         (() => {
             const style = getComputedStyle(document.documentElement);
             return {
@@ -50,6 +51,8 @@ async def css_colours() -> Colours:
             };
         })()
     """, timeout=5.0)
+    if client.is_deleted:
+        return None
     return Colours(**colour_dict)
 
 

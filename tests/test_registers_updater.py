@@ -2,7 +2,7 @@ import asyncio
 import re
 import unittest
 from itertools import count
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from nicegui import Client, events, ui
 
@@ -16,6 +16,7 @@ from solala.registers.register import Register, WritableRegister
 from solala.registers.register_bank import RegisterBank
 from solala.registers.register_constraint import PERCENTAGE, RegisterConstraint, enum_ints_coded
 from solala.registers.types import RegisterType, RegisterValue
+from solala.server.page_session import PageSession
 from solala.server.page_updaters import RegistersUpdater
 from solala.server.register_filter import compile_register_filter
 
@@ -62,6 +63,29 @@ class RegisterWriteDialogTestCase(unittest.IsolatedAsyncioTestCase):
         match = re.search(r'<button[^>]* value="([^"]+)"', sender.content)
         assert match is not None
         return events.GenericEventArguments(sender=sender, client=sender.client, args=match[1])
+
+    async def test_session_cleanup_skips_dialog_deleted_with_client(self) -> None:
+        """
+        Leave the dialog alone when NiceGUI has already removed it with the client.
+        """
+        access = _managed_bank(RegisterBank({}))
+        session = PageSession(MagicMock(), AsyncMock())
+        self.addAsyncCleanup(session.close)
+        with (
+            patch('solala.server.page_updaters.control_loop.get_register_bank_access', return_value=access),
+            patch('solala.server.page_updaters.control_loop.request_consumer_register_discovery'),
+            patch('solala.server.page_session.LOGGER') as logger,
+        ):
+            client = Client(ui.page('/register-write-test'))
+            with client:
+                updater = RegistersUpdater(session)
+
+            client.delete()
+            with self.assertNoLogs('nicegui', level='WARNING'):
+                await session.close()
+
+        self.assertTrue(updater._write_dialog.is_deleted)
+        logger.exception.assert_not_called()
 
     async def test_stale_pencil_cannot_open_dialog_for_a_replacement(self) -> None:
         access = _managed_bank(RegisterBank({'limit': _WritableRegister()}))

@@ -112,17 +112,26 @@ used to implement them. The main components are:
   flows, forecasts, charts, controls, status, registers and logs. Tab-specific
   updater objects subscribe to control-loop or database notifications.
   `PageSession` owns the listeners, tasks, timers and clean-up callbacks for
-  the currently displayed tab.
+  the currently displayed tab. A transient socket disconnect keeps the page
+  session and master alarm alive for reconnect. When NiceGUI deletes the client,
+  Solala cancels active builds and refreshes before NiceGUI removes the elements
+  and then drains the remaining session resources.
 
   Initial loads, loop notifications and date selections share one listener
   adapter per updater. It runs one refresh at a time and coalesces overlapping
   requests into one pending refresh. Closing the page cancels and drains the
   active refresh and discards pending work, including notifications from stale
-  listener snapshots.
+  listener snapshots. Concurrent close calls share one cleanup task, which
+  continues if a close caller is cancelled. Tab transitions retain the previous
+  build and session until they finish cleanup. Page-owned background tasks are
+  released on completion. They are cancelled before browser elements are
+  removed, and unexpected failures are logged when the tasks finish.
 
   Date-driven updaters discard results superseded by a newer selection.
   The date navigator assigns dates to the carousel slides before awaiting
   browser state persistence. Each slide schedules its refresh with its page session.
+  A browser state read timeout falls back to defaults. A write timeout is logged
+  and the selected view continues to build.
   Listener failures are logged as refresh errors. A later notification can
   retry, and the control and database loops continue independently.
 
@@ -383,7 +392,7 @@ time.
 
 - **Explicit lifecycle management:** Connections are opened and closed through
   the control-loop APIs. UI subscriptions and background tasks are tied to a
-  page session and cleaned up when the user switches tabs or disconnects.
+  page session and cleaned up when the user switches tabs or NiceGUI deletes the client.
 
 - **Typed data and configuration:** Python type annotations, dataclasses and
   Pydantic models describe register values, measurements and settings.
