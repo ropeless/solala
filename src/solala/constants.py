@@ -105,7 +105,7 @@ class Constants:
     BUY_PRICE_RED: float = 40  # Buy price threshold for red colour
 
     CONTROLS_ENABLED: bool = True  # Enable GUI control buttons and register writes
-    CONTROL_LOCK_TIMEOUT: timedelta = _seconds(60)  # GUI inactivity timeout
+    CONTROL_LOCK_TIMEOUT: timedelta = _seconds(30)  # GUI inactivity timeout
     ANIMATE_WEATHER_ICONS: bool = True  # Whether to animate weather icons or not
     INFOGRAPHIC_INCLUDE_RENEWABLES: bool = False  # Whether to show % renewables or not
 
