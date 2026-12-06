@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 from nicegui import Client, events, ui
 
+from solala.constants import Constants
 from solala.control.power_consumer_manager import PowerConsumerManager
 from solala.control.consumer_register import ConsumerRegister
 from solala.delegates.power_consumer.dummy_power_consumer.dummy_power_consumer import DummyPowerConsumer
@@ -89,7 +90,7 @@ class RegisterWriteDialogTestCase(unittest.IsolatedAsyncioTestCase):
 
     async def test_stale_pencil_cannot_open_dialog_for_a_replacement(self) -> None:
         access = _managed_bank(RegisterBank({'limit': _WritableRegister()}))
-        session = MagicMock(closed=False)
+        session = MagicMock(closed=False, controls_locked=False)
         with (patch('solala.server.page_updaters.control_loop.get_register_bank_access', return_value=access),
               patch('solala.server.page_updaters.control_loop.request_consumer_register_discovery'),
               patch('nicegui.core.loop', asyncio.get_running_loop()),
@@ -120,7 +121,7 @@ class RegisterWriteDialogTestCase(unittest.IsolatedAsyncioTestCase):
     async def test_catalogue_change_renders_before_pending_reads_finish(self) -> None:
         unchanged = _Register(20)
         access = _managed_bank(RegisterBank({'limit': _WritableRegister(), 'removed': 30, 'unchanged': unchanged}))
-        session = MagicMock(closed=False)
+        session = MagicMock(closed=False, controls_locked=False)
         with (patch('solala.server.page_updaters.control_loop.get_register_bank_access', return_value=access),
               patch('solala.server.page_updaters.control_loop.request_consumer_register_discovery'),
               patch('nicegui.core.loop', asyncio.get_running_loop()),
@@ -161,7 +162,7 @@ class RegisterWriteDialogTestCase(unittest.IsolatedAsyncioTestCase):
     async def test_dialog_cannot_write_to_a_replacement_under_the_same_name(self) -> None:
         register = _WritableRegister()
         access = _managed_bank(RegisterBank({'limit': register}))
-        session = MagicMock(closed=False)
+        session = MagicMock(closed=False, controls_locked=False)
         with (patch('solala.server.page_updaters.control_loop.get_register_bank_access', return_value=access),
               patch('solala.server.page_updaters.control_loop.request_consumer_register_discovery'),
               patch('nicegui.core.loop', asyncio.get_running_loop()),
@@ -190,10 +191,67 @@ class RegisterWriteDialogTestCase(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(register.writes, [])
             self.assertEqual(replacement.writes, [])
 
+    async def test_control_lock_closes_dialog_and_blocks_queued_edit_actions(self) -> None:
+        """
+        Remove register editing on lock, including a click already queued for a dialog.
+        """
+        register = _WritableRegister()
+        access = _managed_bank(RegisterBank({'limit': register}))
+        session = MagicMock(closed=False, controls_locked=True)
+        with (patch('solala.server.page_updaters.control_loop.get_register_bank_access', return_value=access),
+              patch('solala.server.page_updaters.control_loop.request_consumer_register_discovery'),
+              patch('nicegui.core.loop', asyncio.get_running_loop()),
+              Client(ui.page('/register-write-test')) as client):
+            self.addCleanup(client.delete)
+            updater = RegistersUpdater(session)
+            self.assertNotIn('Write register', updater._registers_element.content)
+
+            session.controls_locked = False
+            updater._control_lock_changed(False)
+            pencil = self._pencil_event(updater)
+            updater._open_write_dialog(pencil)
+            dialog = updater._write_dialog
+            self.assertTrue(dialog.value)
+            write = next(element for element in dialog.descendants()
+                         if isinstance(element, ui.button) and element.text == 'Write')
+
+            session.controls_locked = True
+            updater._control_lock_changed(True)
+            write._handle_event({'listener_id': next(iter(write._event_listeners)), 'args': []})
+            updater._open_write_dialog(pencil)
+            await asyncio.sleep(0)
+
+            self.assertFalse(dialog.value)
+            self.assertNotIn('Write register', updater._registers_element.content)
+            session.accept_control_action.assert_not_called()
+            self.assertEqual(register.writes, [])
+
+    async def test_disabled_controls_hide_slider_and_keep_registers_read_only(self) -> None:
+        """
+        Keep register writes disabled even if a control lock reports unlocked.
+        """
+        access = _managed_bank(RegisterBank({'limit': _WritableRegister()}))
+        lock = MagicMock(locked=False)
+        session = PageSession(MagicMock(), AsyncMock(), control_lock=lock)
+        self.addAsyncCleanup(session.close)
+        with (patch.object(Constants, 'CONTROLS_ENABLED', False),
+              patch('solala.server.page_updaters.ControlLockSlider') as slider,
+              patch('solala.server.page_updaters.control_loop.get_register_bank_access', return_value=access),
+              patch('solala.server.page_updaters.control_loop.request_consumer_register_discovery'),
+              Client(ui.page('/register-write-test')) as client):
+            self.addCleanup(client.delete)
+            updater = RegistersUpdater(session)
+            slider.assert_not_called()
+            self.assertNotIn('Write register', updater._registers_element.content)
+            session.set_controls_locked(False)
+            self.assertFalse(session.accept_control_action())
+            lock.set_locked.assert_not_called()
+            lock.accept_action.assert_not_called()
+
     async def test_boolean_preselects_false_and_writes_the_selected_boolean(self) -> None:
         register = _WritableRegister((), reg_type=bool)
         bank = RegisterBank({'switch': register})
-        session = MagicMock(closed=False)
+        session = MagicMock(closed=False, controls_locked=False, accept_control_action=MagicMock(return_value=True))
         refreshed = asyncio.Event()
         session.refresh.side_effect = lambda _: refreshed.set()
         with (patch('solala.server.page_updaters.control_loop.get_register_bank_access',
@@ -227,7 +285,7 @@ class RegisterWriteDialogTestCase(unittest.IsolatedAsyncioTestCase):
     async def test_unconfirmed_switch_write_reads_fresh_state_without_retrying(self) -> None:
         consumer = MatterPowerConsumer('localhost', 5580, node_id=1, endpoint_id=1)
         access = _managed_bank(RegisterBank({'status/power/consumer/plug/on': consumer.switch_register}))
-        session = MagicMock(closed=False)
+        session = MagicMock(closed=False, controls_locked=False, accept_control_action=MagicMock(return_value=True))
         commands: list[str] = []
         on = False
 
@@ -281,7 +339,7 @@ class RegisterWriteDialogTestCase(unittest.IsolatedAsyncioTestCase):
         constraint = enum_ints_coded({'Off': 10, 'On': 20, 'Out of range': 101})
         register = _WritableRegister((constraint, PERCENTAGE))
         bank = RegisterBank({'mode': register})
-        session = MagicMock(closed=False)
+        session = MagicMock(closed=False, controls_locked=False, accept_control_action=MagicMock(return_value=True))
         refreshed = asyncio.Event()
         session.refresh.side_effect = lambda _: refreshed.set()
         with (patch('solala.server.page_updaters.control_loop.get_register_bank_access',
@@ -332,7 +390,7 @@ class RegisterWriteDialogTestCase(unittest.IsolatedAsyncioTestCase):
     async def test_validates_each_edit_and_writes_only_on_submit(self) -> None:
         register = _WritableRegister()
         bank = RegisterBank({'limit': register, 'read_only': 1})
-        session = MagicMock(closed=False)
+        session = MagicMock(closed=False, controls_locked=False, accept_control_action=MagicMock(return_value=True))
         refreshed = asyncio.Event()
         session.refresh.side_effect = lambda _: refreshed.set()
         with (patch('solala.server.page_updaters.control_loop.get_register_bank_access',
@@ -373,6 +431,7 @@ class RegisterWriteDialogTestCase(unittest.IsolatedAsyncioTestCase):
             self.assertIn('invisible', error.classes)
             self.assertTrue(write.enabled)
             self.assertEqual(register.writes, [])
+            session.accept_control_action.assert_not_called()
 
             click = {'listener_id': next(iter(write._event_listeners)), 'args': []}
             details = next(element for element in dialog.descendants() if isinstance(element, ui.expansion))
@@ -400,6 +459,7 @@ class RegisterWriteDialogTestCase(unittest.IsolatedAsyncioTestCase):
             write._handle_event(click)
             await asyncio.wait_for(refreshed.wait(), 1)
             self.assertEqual(register.writes, [25])
+            self.assertEqual(session.accept_control_action.call_count, 2)
             self.assertFalse(dialog.value)
             self.assertFalse(details.visible)
 

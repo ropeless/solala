@@ -21,6 +21,8 @@ from solala.logger import LOGGER
 from solala.resources import IMAGE_FILES, RESOURCES, CSS_FILES
 from solala.server import infographic
 from solala.server import server_log
+from solala.server.control_lock import ControlLock
+from solala.server.control_lock_slider import ControlLockSlider
 from solala.server.css_colours import Colours, css_colours, rgba
 from solala.server.day_navigator import DayNavigator
 from solala.server.icons import analytics_name_to_icon_url
@@ -122,6 +124,7 @@ async def _ui_control_buttons(session: PageSession) -> None:
 
         for button in chain(mode_buttons, policy_buttons):
             button.classes('solala-button')
+            button.props(remove='color')
             button.style('padding-top: 1px; padding-bottom: 1px;')
             button.classes('py-0 px-2 text-xs')
 
@@ -196,6 +199,7 @@ async def _build_power_page(container: Element, session: PageSession) -> None:
                 await session.add_control_listener(updater)
 
         if Constants.CONTROLS_ENABLED:
+            ControlLockSlider(session)
             await _ui_control_buttons(session)
 
 
@@ -410,6 +414,9 @@ class TabSelector:
         self.content_container: Element = content_container
         self._state_storage = state_storage
         self._state = UIState(tab=_FIRST_TAB)
+        self._control_lock = ControlLock(
+            self._state, Constants.CONTROL_LOCK_TIMEOUT.total_seconds(), self._control_lock_changed,
+        )
 
         self.buttons: dict[str, Button] = {}
         self.builder: dict[str, Builder] = {}
@@ -437,6 +444,16 @@ class TabSelector:
         Supply the state loaded for this browser page before initial selection.
         """
         self._state = state
+        self._control_lock = ControlLock(
+            state, Constants.CONTROL_LOCK_TIMEOUT.total_seconds(), self._control_lock_changed,
+        )
+
+    def _control_lock_changed(self, locked: bool) -> None:
+        """
+        Send the server's control lock state to the active page.
+        """
+        if self.active_session is not None:
+            self.active_session.control_lock_changed(locked)
 
     async def select_tab(self, tab_name: str, *, restored_day: date | None = None) -> None:
         """
@@ -515,6 +532,7 @@ class TabSelector:
                 on_legend_change=save_legend if tab_name == 'Graphs' else None,
                 register_filter=self._state.register_filter,
                 on_register_filter_change=save_register_filter if tab_name == 'Registers' else None,
+                control_lock=self._control_lock,
             )
             self.active_session = session
             self._build_task = asyncio.create_task(self._build_tab(tab_name, session))
@@ -542,6 +560,7 @@ class TabSelector:
         self._client_deleted = True
         if self.active_session is not None:
             self.active_session.stop()
+        self._control_lock.set_locked(True)
         if self._build_task is not None and not self._build_task.cancelling():
             self._build_task.cancel()
         return self.close_active_session()

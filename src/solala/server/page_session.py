@@ -4,9 +4,11 @@ from collections.abc import Awaitable, Callable
 from datetime import date
 from typing import Any, Protocol, Coroutine
 
+from solala.constants import Constants
 from solala.control import control_loop
 from solala.control.loop_listener import LoopListener
 from solala.logger import LOGGER
+from solala.server.control_lock import ControlLock
 from solala.server.css_colours import Colours
 
 
@@ -83,6 +85,7 @@ class PageSession:
             on_legend_change: Callable[[str, dict[str, bool]], Awaitable[None]] | None = None,
             register_filter: str = '',
             on_register_filter_change: Callable[[str], None] | None = None,
+            control_lock: ControlLock | None = None,
     ) -> None:
         """
         Initialise the session with page colours and tab navigation delegation.
@@ -96,6 +99,7 @@ class PageSession:
             on_legend_change: Callback to persist graph legend changes.
             register_filter: Initial register filter pattern.
             on_register_filter_change: Callback to persist valid register filters.
+            control_lock: GUI session's control lock, shared across pages.
         """
         self.initial_day = initial_day
         self.on_day_change = on_day_change
@@ -103,6 +107,8 @@ class PageSession:
         self.on_legend_change = on_legend_change
         self.register_filter = register_filter
         self.on_register_filter_change = on_register_filter_change
+        self._control_lock = control_lock
+        self._control_lock_listeners: list[Callable[[bool], None]] = []
         self._listeners: dict[LoopListener, _SessionListener] = {}
         self._cleanup: list[Callable[[], Awaitable[None] | None]] = []
         self._close_task: asyncio.Task[None] | None = None
@@ -124,6 +130,45 @@ class PageSession:
         Return the page's colour palette.
         """
         return self._colours
+
+    @property
+    def controls_locked(self) -> bool:
+        """
+        Report whether this page can currently accept control actions.
+        """
+        return not Constants.CONTROLS_ENABLED or self._closed or self._control_lock is None or self._control_lock.locked
+
+    def set_controls_locked(self, locked: bool) -> None:
+        """
+        Apply a swipe from this page while it is active.
+        """
+        if Constants.CONTROLS_ENABLED and not self._closed and self._control_lock is not None:
+            self._control_lock.set_locked(locked)
+
+    def accept_control_action(self) -> bool:
+        """
+        Accept an action from this page while it is active and unlocked.
+        """
+        if not Constants.CONTROLS_ENABLED or self._closed or self._control_lock is None:
+            return False
+        return self._control_lock.accept_action()
+
+    def add_control_lock_listener(self, listener: Callable[[bool], None]) -> None:
+        """
+        Update a page element with the current lock state and future changes.
+        """
+        if not self._closed:
+            locked = self.controls_locked
+            self._control_lock_listeners.append(listener)
+            listener(locked)
+
+    def control_lock_changed(self, locked: bool) -> None:
+        """
+        Update this page's elements when the shared control lock changes.
+        """
+        if not self._closed:
+            for listener in self._control_lock_listeners:
+                listener(locked)
 
     def add_cleanup(self, cleanup: Callable[[], Awaitable[None] | None]) -> None:
         """
@@ -269,6 +314,7 @@ class PageSession:
         if self._closed:
             return
         self._closed = True
+        self._control_lock_listeners.clear()
         for listener in self._listeners.values():
             listener.stop()
         for task in self._tasks:

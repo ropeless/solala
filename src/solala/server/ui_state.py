@@ -25,6 +25,8 @@ class UIState:
     displayed_day: date | None = None
     graph_series: dict[str, dict[str, bool]] = field(default_factory=dict)
     register_filter: str = ''
+    # Only the server holds a control lock. Restoring browser state starts locked.
+    controls_locked: bool = True
 
     def to_dict(self) -> JSONDict:
         """

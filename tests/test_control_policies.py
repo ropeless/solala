@@ -94,7 +94,7 @@ class ControlPolicyTestCase(unittest.IsolatedAsyncioTestCase):
         updater = InverterButtonUpdater(
             {InverterMode.ENABLE: enable, InverterMode.ZERO_EXPORT: zero_export},
             {InverterPolicy.NEG_FEED_IN_ZERO_EXPORT: MagicMock()},
-            MagicMock(spec=PageSession, closed=False),
+            MagicMock(spec=PageSession, closed=False, controls_locked=False),
         )
         for price, expected in [
             (-5, InverterMode.ENABLE),
@@ -110,10 +110,11 @@ class ControlPolicyTestCase(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(self.state.prev_control.control_mode.inverter_mode, expected)
                 self.assertIs((await control_loop.get_control_mode()).inverter_mode, expected)
                 await updater.update()
-                enable.props.assert_called_with('color=grey-7' if expected is InverterMode.ENABLE else 'color=grey-6')
-                zero_export.props.assert_called_with(
-                    'color=grey-7' if expected is InverterMode.ZERO_EXPORT else 'color=grey-6',
-                )
+                for mode, button in ((InverterMode.ENABLE, enable), (InverterMode.ZERO_EXPORT, zero_export)):
+                    self.assertEqual(
+                        button.classes.call_args.args[0],
+                        'solala-button-automatic' if mode is expected else 'solala-button-unselected',
+                    )
         self.assertEqual(self.controller.zero_export.await_count, 4)
         self.assertEqual(self.controller.enable_inverter.await_count, 1)
         self.controller.zero_export.assert_any_await(change_duration=Constants.CONTROL_DURATION)

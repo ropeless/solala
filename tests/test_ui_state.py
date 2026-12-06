@@ -56,6 +56,15 @@ class UIStateTestCase(unittest.TestCase):
     def test_missing_fields(self) -> None:
         self.assertEqual(UIState.from_dict({}, TABS, DEFAULT_TAB), UIState(tab=DEFAULT_TAB))
 
+    def test_browser_state_cannot_restore_an_unlocked_session(self) -> None:
+        """
+        Start locked even when reloading a page that was unlocked.
+        """
+        state = UIState(tab=DEFAULT_TAB, controls_locked=False)
+        stored = state.to_dict()
+        self.assertNotIn('controls_locked', stored)
+        self.assertTrue(UIState.from_dict({**stored, 'controls_locked': False}, TABS, DEFAULT_TAB).controls_locked)
+
 
 class UIStateStorageTestCase(unittest.IsolatedAsyncioTestCase):
     """

@@ -11,6 +11,7 @@ from solala.control.control_settings import ControlSettings, ControlUpdate
 from solala.control.control_mode import BatteryMode, ControlMode, InverterMode, InverterPolicy
 from solala.control.loop_listener import LoopListener
 from solala.delegates.power_pricer.price import Price
+from solala.server.control_lock import ControlLock
 from solala.server.css_colours import Colours
 from solala.server.day_navigator import DayNavigator
 from solala.server.graphs import PowerChart, EnergyChart
@@ -57,6 +58,59 @@ class TabSelectorTestCase(unittest.IsolatedAsyncioTestCase):
         self.selector.restore_state(self.state)
         self.session = MagicMock(spec=PageSession)
         self.addAsyncCleanup(self.selector.close_active_session)
+
+    async def test_control_lock_deadline_and_state_follow_the_gui_session(self) -> None:
+        """
+        Carry an unlock across tabs, enforce a renewed deadline, and start other sessions locked.
+        """
+        with patch('solala.server.control_lock.asyncio') as clock:
+            loop = clock.get_running_loop.return_value
+            loop.time.return_value = 100.0
+            await self.selector.select_tab('Registers')
+            registers = self.selector.active_session
+            assert registers is not None
+            self.assertTrue(registers.controls_locked)
+            self.assertFalse(registers.accept_control_action())
+            registers.set_controls_locked(False)
+            self.assertFalse(self.state.controls_locked)
+            initial_timer = loop.call_at.return_value
+            self.assertEqual(loop.call_at.call_args.args[0], 160.0)
+
+            loop.time.return_value = 120.0
+            await self.selector.select_tab('Graphs')
+            graphs = self.selector.active_session
+            assert graphs is not None
+            self.assertFalse(graphs.controls_locked)
+            self.assertFalse(registers.accept_control_action())
+            self.assertTrue(graphs.accept_control_action())
+            initial_timer.cancel.assert_called_once_with()
+            deadline, expire = loop.call_at.call_args.args
+            self.assertEqual(deadline, 180.0)
+
+            with patch('solala.server.server_gui.ui'):
+                second = TabSelector(_test_colours(), MagicMock(), MagicMock(), self.storage)
+            second.buttons.clear()
+            second.builder['Registers'] = AsyncMock()
+            try:
+                await second.select_tab('Registers')
+                second_registers = second.active_session
+                assert second_registers is not None
+                self.assertTrue(second_registers.controls_locked)
+            finally:
+                await second.close_active_session()
+
+            on_change = MagicMock()
+            graphs.add_control_lock_listener(on_change)
+            on_change.assert_called_once_with(False)
+            loop.time.return_value = deadline
+            expire()
+            self.assertTrue(self.state.controls_locked)
+            on_change.assert_called_with(True)
+
+            graphs.set_controls_locked(False)
+            loop.time.return_value = 240.0
+            self.assertFalse(graphs.accept_control_action())
+            self.assertTrue(graphs.controls_locked)
 
     async def test_navigation_saves_filter_before_changing_tabs(self) -> None:
         saved: list[tuple[str, str]] = []
@@ -330,7 +384,10 @@ class ControlButtonTestCase(unittest.IsolatedAsyncioTestCase):
     """
 
     async def test_queued_battery_click_is_ignored_after_tab_stops(self) -> None:
-        session = PageSession(_test_colours(), AsyncMock())
+        lock = ControlLock(UIState(tab='Power'), 60.0, MagicMock())
+        self.addCleanup(lock.set_locked, True)
+        lock.set_locked(False)
+        session = PageSession(_test_colours(), AsyncMock(), control_lock=lock)
         self.addAsyncCleanup(session.close)
         button = MagicMock()
         BatteryButtonUpdater({BatteryMode.DISABLE: button}, {}, session)
@@ -345,7 +402,10 @@ class ControlButtonTestCase(unittest.IsolatedAsyncioTestCase):
         controls.request_battery_mode.assert_not_awaited()
 
     async def test_inverter_click_does_not_render_after_tab_stops(self) -> None:
-        session = PageSession(_test_colours(), AsyncMock())
+        lock = ControlLock(UIState(tab='Power'), 60.0, MagicMock())
+        self.addCleanup(lock.set_locked, True)
+        lock.set_locked(False)
+        session = PageSession(_test_colours(), AsyncMock(), control_lock=lock)
         self.addAsyncCleanup(session.close)
         button = MagicMock()
         InverterButtonUpdater({InverterMode.FIXED_LIMIT: button}, {}, session)
@@ -356,15 +416,19 @@ class ControlButtonTestCase(unittest.IsolatedAsyncioTestCase):
             session.stop()
 
         controls.request_inverter_mode.side_effect = request
-        button.props.reset_mock()
+        button.classes.reset_mock()
         with patch('solala.server.page_updaters.control_loop.get_control_settings', return_value=controls):
             await click()
 
         controls.request_inverter_mode.assert_awaited_once_with(InverterMode.FIXED_LIMIT)
-        button.props.assert_not_called()
+        button.classes.assert_not_called()
 
     async def test_fixed_limit_button_selects_manual_mode(self) -> None:
-        session = PageSession(_test_colours(), AsyncMock())
+        on_lock_change = MagicMock()
+        lock = ControlLock(UIState(tab='Power'), 60.0, on_lock_change)
+        self.addCleanup(lock.set_locked, True)
+        session = PageSession(_test_colours(), AsyncMock(), control_lock=lock)
+        on_lock_change.side_effect = session.control_lock_changed
         self.addAsyncCleanup(session.close)
         fixed_limit = MagicMock()
         fixed_limit.text = 'FIXED LIMIT'
@@ -383,11 +447,17 @@ class ControlButtonTestCase(unittest.IsolatedAsyncioTestCase):
         await controls.update(ControlUpdate(inverter_policy=InverterPolicy.NEG_FEED_IN_ZERO_EXPORT))
         with patch('solala.server.page_updaters.control_loop.get_control_settings', return_value=controls):
             await click()
+            self.assertIs((await controls.snapshot()).inverter_policy, InverterPolicy.NEG_FEED_IN_ZERO_EXPORT)
+            session.set_controls_locked(False)
+            await click()
 
         requested = await controls.snapshot()
         self.assertIs(requested.inverter_mode, InverterMode.FIXED_LIMIT)
         self.assertIs(requested.inverter_policy, InverterPolicy.MANUAL)
-        fixed_limit.props.assert_called_with('color=blue')
+        self.assertEqual(fixed_limit.classes.call_args.args[0], 'solala-button-selected')
+        session.set_controls_locked(True)
+        self.assertEqual(fixed_limit.classes.call_args.args[0], 'solala-button-locked-selected')
+        session.set_controls_locked(False)
 
         control = ControlMode(inverter_mode=InverterMode.FIXED_LIMIT, fixed_limit_pct=37.125)
         status = control.to_json()
@@ -396,17 +466,17 @@ class ControlButtonTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(parameter['fixed_limit_pct'], 37.125)
         with patch('solala.server.page_updaters.control_loop.get_control_mode', return_value=control):
             await updater.update()
-            fixed_limit.props.assert_called_with('color=blue')
+            self.assertEqual(fixed_limit.classes.call_args.args[0], 'solala-button-selected')
             fixed_limit.props.set_optional.assert_called_with('aria-label', 'FIXED LIMIT, selected')
-            policy.props.assert_called_with('color=grey-6')
+            self.assertEqual(policy.classes.call_args.args[0], 'solala-button-unselected')
 
             control.inverter_mode = InverterMode.ZERO_EXPORT
             control.inverter_policy = InverterPolicy.NEG_FEED_IN_ZERO_EXPORT
             await updater.update()
-            fixed_limit.props.assert_called_with('color=grey-6')
-            zero_export.props.assert_called_with('color=grey-7')
+            self.assertEqual(fixed_limit.classes.call_args.args[0], 'solala-button-unselected')
+            self.assertEqual(zero_export.classes.call_args.args[0], 'solala-button-automatic')
             zero_export.props.set_optional.assert_called_with('aria-label', 'ZERO EXPORT, selected by policy')
-            policy.props.assert_called_with('color=blue')
+            self.assertEqual(policy.classes.call_args.args[0], 'solala-button-selected')
             policy.props.set_optional.assert_called_with('aria-label', 'NEG FEED-IN ⇒ ZERO EXPORT, selected')
 
             control.inverter_policy = InverterPolicy.MANUAL

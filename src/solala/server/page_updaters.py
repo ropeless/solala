@@ -30,6 +30,7 @@ from solala.registers.errors import RegisterValueUnavailable, RegisterWriteError
 from solala.registers.register_bank_access import CatalogEntry, RegisterReading, RegisterReference
 from solala.registers.register_constraint import EnumeratedRegisterConstraint
 from solala.registers.types import RegisterValue
+from solala.server.control_lock_slider import ControlLockSlider
 from solala.server.graph_interpolator import GraphingInterpolator
 from solala.server.graphs import ChargeChart, PriceChart, PowerChart, EnergyChart
 from solala.server.icons import weather_code_to_icon_url
@@ -76,6 +77,7 @@ class InverterButtonUpdater(LoopListener):
         self._session = session
         self._mode_buttons = mode_buttons
         self._policy_buttons = policy_buttons
+        self._selection: tuple[InverterMode | None, InverterPolicy] = (None, InverterPolicy.MANUAL)
 
         for mode, button in mode_buttons.items():
             button.on_click(partial(
@@ -85,15 +87,19 @@ class InverterButtonUpdater(LoopListener):
             button.on_click(partial(
                 self._click, None, policy
             ))
-        _button_visual_update(
-            self._mode_buttons,
-            self._policy_buttons,
-            None,
-            InverterPolicy.MANUAL,
-        )
+        session.add_control_lock_listener(self._render_selection)
+
+    def _render_selection(self, locked: bool) -> None:
+        """
+        Restyle the current inverter selection when the control lock changes.
+        """
+        _button_visual_update(self._mode_buttons, self._policy_buttons, *self._selection, locked=locked)
 
     async def _click(self, mode: InverterMode | None, policy: InverterPolicy) -> None:
-        if self._session.closed:
+        """
+        Submit an inverter control action only while the control lock allows it.
+        """
+        if not self._session.accept_control_action():
             return
         controls = control_loop.get_control_settings()
         if mode is None:
@@ -102,21 +108,13 @@ class InverterButtonUpdater(LoopListener):
             await controls.request_inverter_mode(mode)
         if self._session.closed:
             return
-        _button_visual_update(
-            self._mode_buttons,
-            self._policy_buttons,
-            mode,
-            policy,
-        )
+        self._selection = mode, policy
+        self._render_selection(self._session.controls_locked)
 
     async def update(self) -> None:
         status: ControlMode = await control_loop.get_control_mode()
-        _button_visual_update(
-            self._mode_buttons,
-            self._policy_buttons,
-            status.inverter_mode,
-            status.inverter_policy,
-        )
+        self._selection = status.inverter_mode, status.inverter_policy
+        self._render_selection(self._session.controls_locked)
 
 
 class BatteryButtonUpdater(LoopListener):
@@ -135,6 +133,7 @@ class BatteryButtonUpdater(LoopListener):
         self._session = session
         self._mode_buttons = mode_buttons
         self._policy_buttons = policy_buttons
+        self._selection: tuple[BatteryMode | None, BatteryPolicy] = (None, BatteryPolicy.MANUAL)
 
         for mode, button in mode_buttons.items():
             button.on_click(partial(
@@ -144,15 +143,19 @@ class BatteryButtonUpdater(LoopListener):
             button.on_click(partial(
                 self._click, None, policy
             ))
-        _button_visual_update(
-            self._mode_buttons,
-            self._policy_buttons,
-            None,
-            BatteryPolicy.MANUAL,
-        )
+        session.add_control_lock_listener(self._render_selection)
+
+    def _render_selection(self, locked: bool) -> None:
+        """
+        Restyle the current battery selection when the control lock changes.
+        """
+        _button_visual_update(self._mode_buttons, self._policy_buttons, *self._selection, locked=locked)
 
     async def _click(self, mode: BatteryMode | None, policy: BatteryPolicy) -> None:
-        if self._session.closed:
+        """
+        Submit a battery control action only while the control lock allows it.
+        """
+        if not self._session.accept_control_action():
             return
         controls = control_loop.get_control_settings()
         if mode is None:
@@ -161,21 +164,13 @@ class BatteryButtonUpdater(LoopListener):
             await controls.request_battery_mode(mode)
         if self._session.closed:
             return
-        _button_visual_update(
-            self._mode_buttons,
-            self._policy_buttons,
-            mode,
-            policy,
-        )
+        self._selection = mode, policy
+        self._render_selection(self._session.controls_locked)
 
     async def update(self) -> None:
         status: ControlMode = await control_loop.get_control_mode()
-        _button_visual_update(
-            self._mode_buttons,
-            self._policy_buttons,
-            status.battery_mode,
-            status.battery_policy,
-        )
+        self._selection = status.battery_mode, status.battery_policy
+        self._render_selection(self._session.controls_locked)
 
 
 def _button_visual_update[Mode: Enum, Policy: Enum](
@@ -183,33 +178,42 @@ def _button_visual_update[Mode: Enum, Policy: Enum](
         policy_buttons: Mapping[Policy, Button],
         current_mode: Mode | None,
         current_policy: Policy,
+        *,
+        locked: bool,
 ) -> None:
-    props_on = 'color=blue'  # The button is user selected
-    props_on_auto = 'color=grey-7'  # Mode button selected by auto policy
-    props_off = 'color=grey-6'  # The button is off
+    """
+    Display the selected mode and policy with the appropriate control lock styling.
+    """
+    selected = 'solala-button-selected'
+    automatic = 'solala-button-automatic'
+    locked_selected = 'solala-button-locked-selected'
+    unselected = 'solala-button-unselected'
+    state_classes = f'{selected} {automatic} {locked_selected} {unselected}'
 
     for mode, button in mode_buttons.items():
         accessible_label = None
         if current_mode != mode:
-            props = props_off
+            state_class = unselected
         elif current_policy.name == 'MANUAL':
-            props = props_on
+            state_class = locked_selected if locked else selected
             accessible_label = f'{button.text}, selected'
         else:
-            props = props_on_auto
+            state_class = locked_selected if locked else automatic
             accessible_label = f'{button.text}, selected by policy'
+        button.props.set_optional('aria-disabled', 'true' if locked else None)
         button.props.set_optional('aria-label', accessible_label)
-        button.props(props)
+        button.classes(state_class, remove=state_classes)
 
     for policy, button in policy_buttons.items():
         accessible_label = None
         if current_policy == policy:
-            props = props_on
+            state_class = locked_selected if locked else selected
             accessible_label = f'{button.text}, selected'
         else:
-            props = props_off
+            state_class = unselected
+        button.props.set_optional('aria-disabled', 'true' if locked else None)
         button.props.set_optional('aria-label', accessible_label)
-        button.props(props)
+        button.classes(state_class, remove=state_classes)
 
 
 class StatusUpdater(StatusListener):
@@ -270,6 +274,8 @@ class RegistersUpdater(LoopListener):
         self._filter = compile_register_filter('')
         self._rendered_content: str | None = None
         self._loading_element = ui.label('loading registers...').classes('w-full text-center italic')
+        if Constants.CONTROLS_ENABLED:
+            ControlLockSlider(session)
         with ui.column().classes('w-full gap-1').style('max-width: 520px'):
             with ui.row().classes('items-center gap-2 w-full flex-nowrap'):
                 self._input = ui.input(label='Filter', value=initial_filter).props(
@@ -303,6 +309,16 @@ class RegistersUpdater(LoopListener):
         }}''')
         self._input.on_value_change(lambda event: self.set_filter(event.value))
         self.set_filter(initial_filter, initial=True)
+        session.add_control_lock_listener(self._control_lock_changed)
+
+    def _control_lock_changed(self, locked: bool) -> None:
+        """
+        Close any write dialog on lock and update register edit affordances.
+        """
+        if locked:
+            self._write_dialog.close()
+        if self._rendered_content is not None:
+            self._render()
 
     def _delete_write_dialog(self) -> None:
         if not self._write_dialog.is_deleted:
@@ -411,6 +427,7 @@ class RegistersUpdater(LoopListener):
         return None
 
     def _render(self) -> None:
+        locked = self._session.controls_locked
         rows: list[str] = []
         for name, entry in self._entries.items():
             if not self._filter.match(name):
@@ -425,7 +442,7 @@ class RegistersUpdater(LoopListener):
                     remove_value_underscores=False,
                 ) or name
             icon = ''
-            if entry.writable:
+            if entry.writable and not locked:
                 token = self._pencil_tokens[entry.reference]
                 icon = (
                     '<button type="button" class="cursor-pointer p-0 border-0 bg-transparent" '
@@ -448,8 +465,11 @@ class RegistersUpdater(LoopListener):
         self._registers_element.set_visibility(True)
 
     def _open_write_dialog(self, event: events.GenericEventArguments) -> None:
+        """
+        Open a write dialog for a current writable register while controls are unlocked.
+        """
         token = event.args
-        if self._session.closed or self._write_dialog.value or not isinstance(token, str):
+        if self._session.controls_locked or self._write_dialog.value or not isinstance(token, str):
             return
         entry = next((current for current in self._access.catalog()
                       if current.writable and self._pencil_tokens.get(current.reference) == token), None)
@@ -470,6 +490,12 @@ class RegistersUpdater(LoopListener):
         dialog = self._write_dialog
         writing = False
         refresh_task: asyncio.Task[None] | None = None
+
+        def dialog_is_current() -> bool:
+            """
+            Check whether results still belong to the visible write dialog.
+            """
+            return not self._session.closed and dialog.value and not write_button.is_deleted
 
         def show_register_changed() -> None:
             write_error.set_text('Register changed. Cancel and reopen the dialog.')
@@ -519,11 +545,14 @@ class RegistersUpdater(LoopListener):
                 current_value_label.set_text(f'Current value: {reading.value!r}')
 
         async def write() -> None:
+            """
+            Submit a validated register write while controls are unlocked.
+            """
             nonlocal writing, refresh_task
-            if self._session.closed or not dialog.value or write_button.is_deleted or writing:
+            if not dialog_is_current() or writing or self._session.controls_locked:
                 return
             value = validate()
-            if value is None:
+            if value is None or not self._session.accept_control_action():
                 return
             writing = True
             if refresh_task is not None:
@@ -539,10 +568,10 @@ class RegistersUpdater(LoopListener):
             try:
                 await self._access.write(reference, value)
             except RegisterValueUnavailable:
-                if not self._session.closed:
+                if dialog_is_current():
                     show_register_changed()
             except RegisterWriteError as error_details:
-                if not self._session.closed:
+                if dialog_is_current():
                     write_error.set_text(str(error_details))
                     write_error.set_visibility(True)
                     if error_details.diagnostics:
@@ -555,18 +584,21 @@ class RegistersUpdater(LoopListener):
                     task = asyncio.create_task(refresh_after_write_error())
                     refresh_task = task
                     self._session.add_task(task)
+                elif not self._session.closed:
+                    self._session.refresh(self)
             except Exception:
                 LOGGER.exception('Failed to write register %s', name)
-                if not self._session.closed:
+                if dialog_is_current():
                     write_error.set_text('Write failed')
                     write_error.set_visibility(True)
             else:
-                if not self._session.closed:
+                if dialog_is_current():
                     dialog.value = False
+                if not self._session.closed:
                     self._session.refresh(self)
             finally:
                 writing = False
-                if not self._session.closed and dialog.value:
+                if dialog_is_current():
                     value_input.enable()
                     cancel_button.enable()
                     validate()

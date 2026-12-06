@@ -135,6 +135,30 @@ used to implement them. The main components are:
   Listener failures are logged as refresh errors. A later notification can
   retry, and the control and database loops continue independently.
 
+  A control lock protects each GUI session from accidental changes to the
+  current battery or inverter policy or mode and from accidental register
+  writes. The GUI server keeps a locked-by-default boolean in `UIState`.
+  `TabSelector` owns a monotonic deadline and timer across page transitions
+  and transient socket disconnects. A full browser reload starts locked.
+
+  A Controls slider appears above the control buttons on Power and above the
+  register table on Registers. A rightward swipe or drag unlocks it and a
+  leftward swipe or drag locks it immediately. A tap or click has no effect.
+  While locked, selected control buttons are grey and register rows are
+  read-only. The GUI server checks the deadline before accepting a control
+  button action, opening a write dialog, or submitting a register write.
+  Locking closes an open write dialog. An action already submitted follows
+  its normal completion path.
+  When `Constants.CONTROLS_ENABLED` is false, both pages hide the slider and
+  the Registers page stays read-only.
+
+  Unlocking starts an inactivity timeout set by
+  `Constants.CONTROL_LOCK_TIMEOUT`, which defaults to 60 seconds. A control
+  button action or a validated register write restarts the timeout when
+  submitted. Opening a dialog or entering an invalid value leaves the
+  deadline alone. Expiry locks the session and updates the visible controls
+  immediately.
+
   The Registers page opens a write dialog from a writable register's pencil.
   Each pencil carries a page-local token for its register reference. Clicks
   for references that are no longer writable in the current catalogue are ignored,
