@@ -1,16 +1,21 @@
+"""
+Fetch Amber tariffs and demand-window information for a configured site.
+"""
+
+import asyncio
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, date
-from typing import Literal
+from typing import Literal, Self
 
 import httpx
-import requests
 
-from solala.delegates.power_pricer.power_pricer import PowerPricer, Price
+from solala.delegates.power_pricer.power_pricer import PossibleDemandWindow, PowerPricer, Price
 from solala.utils.json_extras import JSONDict, json_dict
 from solala.utils.type_extras import check_str, check_num, check_bool
 
 API = 'https://api.amber.com.au/v1'
+_SITE_LOOKUP_TIMEOUT = 5.0
 
 
 @dataclass
@@ -29,17 +34,43 @@ class AmberPowerPricer(PowerPricer):
 
     def __init__(self, api_token: str, nmi: str) -> None:
         """
-        Initialise the pricer for an Amber electricity site.
+        Store the Amber connection settings for asynchronous preparation.
 
         Args:
             api_token: Amber API authentication token (secret information).
             nmi: National Metering Identifier of the site to retrieve.
         """
-        self._client = httpx.AsyncClient()
+        self._client: httpx.AsyncClient | None = None
         self._api_token: str = api_token
         self._nmi: str = nmi
-        self._site: JSONDict = self._get_site()
-        self._site_id: str = check_str(self._site['id'])
+        self._site_id: str | None = None
+
+    async def prepare(self) -> None:
+        """
+        Open the HTTP client and discover the Amber site within a fixed deadline.
+
+        The caller owns close before calling this method. Certificate loading
+        runs outside the event loop and completes before the client is created.
+        """
+        trust_context = await asyncio.to_thread(httpx.create_ssl_context)
+        client = httpx.AsyncClient(verify=trust_context)
+        self._client = client
+        async with asyncio.timeout(_SITE_LOOKUP_TIMEOUT):
+            self._site_id = await self._get_site_id(client)
+
+    async def __aenter__(self) -> Self:
+        """
+        Prepare the pricer for standalone use and release it if preparation fails.
+        """
+        try:
+            await self.prepare()
+        except (Exception, asyncio.CancelledError) as error:
+            try:
+                await self.close()
+            except Exception as close_error:
+                error.add_note(f'Failed to close prepared Amber client: {close_error!r}')
+            raise
+        return self
 
     @property
     def nmi(self) -> str:
@@ -53,17 +84,26 @@ class AmberPowerPricer(PowerPricer):
         """
         Get the Amber identifier of the configured site, for the configured NMI.
         """
-        return self._site_id
+        site_id = self._site_id
+        if site_id is None:
+            raise RuntimeError('Amber site discovery has not finished')
+        return site_id
 
     def get_connection_info(self) -> JSONDict:
         return {
             'connection': 'Amber',
             'nmi': self._nmi,
-            'site': self._site_id,
+            'site': self.site_id,
         }
 
     async def close(self) -> None:
-        await self._client.aclose()
+        """
+        Release the HTTP client even if site discovery did not finish.
+        """
+        client = self._client
+        if client is not None:
+            await client.aclose()
+            self._client = None
 
     async def get_price(self) -> Price:
         response = await self._get(5, 0)
@@ -75,36 +115,13 @@ class AmberPowerPricer(PowerPricer):
         response = await self._get(30, count - 1)
         return _parse_response(response, _get_predicted)
 
-    def _get_site(self) -> JSONDict:
+    async def get_demand_window(self, day: date) -> PossibleDemandWindow:
         """
-        Retrieve the Amber site matching the configured NMI.
-
-        Returns:
-            The matching site information.
-
-        Raises:
-            ValueError: If no site matches the configured NMI.
+        Look up the site's demand interval for the requested date in Amber's pricing data.
         """
-        url = f'{API}/sites'
-        headers = {
-            'accept': 'application/json',
-            'Authorization': f'Bearer {self._api_token}'
-        }
-
-        response = requests.get(url, headers=headers)
-        data = response.json()
-
-        # Search data for matching NMI
-        for site in data:
-            if site['nmi'] == self._nmi:
-                return site
-
-        raise ValueError(f'NMI not found in sites: {self._nmi!r}')
-
-    async def get_demand_window(self, day: date) -> tuple[datetime, datetime] | None:
         day_str: str = f'{day.year:04d}-{day.month:02d}-{day.day:02d}'
 
-        url = f'{API}/sites/{self._site_id}/prices'
+        url = f'{API}/sites/{self.site_id}/prices'
         headers = {
             'accept': 'application/json',
             'Authorization': f'Bearer {self._api_token}'
@@ -114,8 +131,8 @@ class AmberPowerPricer(PowerPricer):
             'endDate': day_str,
             'resolution': '30',
         }
-        response = await self._client.get(url, headers=headers, params=params)
-        if response.status_code != requests.codes.ok:
+        response = await self._require_client().get(url, headers=headers, params=params)
+        if response.status_code != httpx.codes.OK:
             raise IOError(f'error accessing Amber prices: {response}')
 
         prices: list[Price] = [
@@ -126,6 +143,21 @@ class AmberPowerPricer(PowerPricer):
             return None
         else:
             return prices[0].start_time, prices[-1].end_time
+
+    async def _get_site_id(self, client: httpx.AsyncClient) -> str:
+        """
+        Fetch the site identifier that matches the configured NMI.
+        """
+        response = await client.get(
+            f'{API}/sites',
+            headers={'accept': 'application/json', 'Authorization': f'Bearer {self._api_token}'},
+            timeout=_SITE_LOOKUP_TIMEOUT,
+        )
+        response.raise_for_status()
+        for site in response.json():
+            if site['nmi'] == self._nmi:
+                return check_str(site['id'])
+        raise ValueError(f'NMI not found in sites: {self._nmi!r}')
 
     async def _get(self, resolution: Literal[5, 30], forecasts: int) -> JSONDict:
         """
@@ -142,7 +174,7 @@ class AmberPowerPricer(PowerPricer):
         Raises:
             IOError: If the API request fails.
         """
-        url = f'{API}/sites/{self._site_id}/prices/current'
+        url = f'{API}/sites/{self.site_id}/prices/current'
         headers = {
             'accept': 'application/json',
             'Authorization': f'Bearer {self._api_token}'
@@ -153,10 +185,19 @@ class AmberPowerPricer(PowerPricer):
             'resolution': resolution,
         }
 
-        response = await self._client.get(url, headers=headers, params=params)
-        if response.status_code != requests.codes.ok:
+        response = await self._require_client().get(url, headers=headers, params=params)
+        if response.status_code != httpx.codes.OK:
             raise IOError(f'error accessing Amber prices: {response}')
         return response.json()
+
+    def _require_client(self) -> httpx.AsyncClient:
+        """
+        Return the HTTP client for live price requests.
+        """
+        client = self._client
+        if client is None:
+            raise RuntimeError('Amber HTTP client is not open')
+        return client
 
 
 def _parse_response(response_json: Sequence[JSONDict], price_f: _PriceExtract) -> list[Price]:

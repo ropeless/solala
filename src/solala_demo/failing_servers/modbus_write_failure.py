@@ -1,3 +1,7 @@
+"""
+Demonstrate how the GUI reports an unconfirmed Modbus write.
+"""
+
 from unittest.mock import AsyncMock, Mock, patch
 
 from nicegui import ui

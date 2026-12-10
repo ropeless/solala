@@ -1,3 +1,7 @@
+"""
+Encode, decode, and access physical Modbus register blocks.
+"""
+
 from abc import abstractmethod, ABC
 from collections.abc import AsyncGenerator, Iterable, Sequence
 from contextlib import aclosing, asynccontextmanager
@@ -46,6 +50,9 @@ class ModbusError(IOError):
             read_write: str,
             result: ModbusPDU,
     ) -> None:
+        """
+        Identify the failed Modbus operation and both its model and physical addresses.
+        """
         super().__init__(
             f'Modbus {read_write} error device {device} at Model_{modbus_model}({addr})/{physical_addr}, '
             f'count {count}: {result}'
@@ -200,7 +207,10 @@ class RegisterAccess(ABC):
 
     @abstractmethod
     def _set_verified(
-            self, context: RegisterContext, value: RegisterValue, force: bool,
+            self,
+            context: RegisterContext,
+            value: RegisterValue,
+            force: bool,
     ) -> AsyncGenerator[tuple[str, bool]]:
         ...
 
@@ -646,6 +656,9 @@ class RegisterAccessScaled(RegisterAccess):
         return (await self._get_structured(context)).as_float()
 
     async def _get_structured(self, context: RegisterContext) -> ScaledValue:
+        """
+        Read the configured register block and decode its scaled fields.
+        """
         physical_addr = self.start + context.address_offset
         result: ModbusPDU = await context.connection.client.read_holding_registers(
             physical_addr,

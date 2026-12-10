@@ -1,3 +1,7 @@
+"""
+Demonstrate an intermittent solar forecast failure in the GUI.
+"""
+
 from datetime import timedelta
 
 from solala.constants import Constants

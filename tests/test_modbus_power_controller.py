@@ -1,3 +1,7 @@
+"""
+Exercise controller commands and verified writes against simulated Modbus devices.
+"""
+
 import asyncio
 import logging
 import math
@@ -6,13 +10,19 @@ import unittest
 from collections.abc import Callable
 from unittest.mock import AsyncMock, Mock, call, patch
 
+from solala.constants import Constants
+from solala.control import control_loop
+from solala.control.control_health import Severity
+from solala.control.control_settings import ControlUpdate
 from solala.delegates.power_controller.modbus_power_controller.modbus import Modbus, ModbusDevice, WritableModbusRegister
 from solala.delegates.power_controller.modbus_power_controller.modbus_power_controller import ModbusPowerController
 from solala.delegates.power_controller.modbus_power_controller.modbus_register_access import (
     ModbusConnection, RegisterContext, scaled_uint16, uint16,
 )
+from solala.delegates.power_controller.modbus_power_controller.modbus_registers import MODELS
+from solala.modes.modes import BatteryCommand, BatteryMode, FixedLimitInverterMode, InverterCommand, SimpleInverterMode
 
-from solala.registers.register import CallRegister, Register
+from solala.registers.register import CallRegister, ConstantRegister, Register
 from solala.registers.bank_manager import BankManager
 from solala.registers.register_constraint import NON_NEGATIVE_INTEGER, PERCENTAGE
 from solala.registers.types import RegisterValue
@@ -29,6 +39,72 @@ class _WritableRegister(WritableModbusRegister):
         access._get = AsyncMock(side_effect=lambda context: read())
         access._set = AsyncMock(side_effect=lambda context, value: write(value))
         super().__init__(access, RegisterContext(ModbusConnection(Mock()), 1, 123, 0))
+
+
+class _SimulatedCommandTransport:
+    """
+    Back real SunSpec register access with a simulated master and slave inverter.
+    """
+
+    def __init__(self, failure_address: tuple[int, int], *, fail_readback: bool) -> None:
+        """
+        Seed the simulated devices and configure the address where a write should fail.
+        """
+        self._failure_address: tuple[int, int] | None = failure_address
+        self._fail_readback = fail_readback
+        self.grid_power = -2000
+        self.values: dict[tuple[int, int], int] = {
+            (device, address): value
+            for device in (1, 2)
+            for address, value in ((6, 600), (8, 5), (10, 1), (24, 0xFFFF))
+        }
+        self.values.update({
+            (1, 106): 3, (1, 108): 5, (1, 113): 25, (1, 114): 35, (1, 118): 1, (1, 122): 0, (1, 126): 0,
+        })
+        self.client = Mock(
+            read_holding_registers=AsyncMock(side_effect=self._read),
+            write_registers=AsyncMock(side_effect=self._write),
+        )
+        connection = ModbusConnection(self.client)
+        registers: dict[str, Register] = {
+            'meter/W': CallRegister(lambda: self.grid_power, int),
+            'master/module/4/DCW': ConstantRegister(0),
+        }
+        for device, name in ((1, 'master'), (2, 'slave')):
+            for field in ('WMaxLimPct', 'WMaxLimPct_RvrtTms', 'WMaxLim_Ena'):
+                registers[f'{name}/{field}'] = WritableModbusRegister(
+                    MODELS[123][field], RegisterContext(connection, device, 123, 0),
+                )
+            registers[f'{name}/W'] = ConstantRegister(2000)
+            registers[f'{name}/WMax'] = ConstantRegister(4000)
+            registers[f'{name}/WRtg'] = ConstantRegister(4000)
+        for field in ('StorCtl_Mod', 'MinRsvPct', 'OutWRte', 'InWRte', 'ChaGriSet'):
+            registers[f'master/{field}'] = WritableModbusRegister(
+                MODELS[124][field], RegisterContext(connection, 1, 124, 100),
+            )
+        self.controller = ModbusPowerController(
+            Modbus({}, registers, (connection,)), slaves=('slave',), power_control_slaves=True,
+            default_MinRsvPct=13, default_WMaxLimPct_RvrtTms=23,
+        )
+
+    def _read(self, address: int, *, count: int, device_id: int) -> Mock:
+        return Mock(isError=Mock(return_value=False), registers=[
+            self.values.get((device_id, index), 0) for index in range(address, address + count)
+        ])
+
+    def _write(self, address: int, *, values: list[int], device_id: int) -> Mock:
+        """
+        Apply a simulated write or inject the configured failure at the target address.
+        """
+        key = (device_id, address)
+        if key == self._failure_address:
+            self._failure_address = None
+            if not self._fail_readback:
+                raise OSError('simulated Modbus write failure')
+            # Acknowledgement without applying the value causes a readback mismatch.
+        else:
+            self.values[key] = values[0]
+        return Mock(isError=Mock(return_value=False))
 
 
 class ModbusPowerControllerTestCase(unittest.IsolatedAsyncioTestCase):
@@ -194,8 +270,12 @@ class ModbusPowerControllerTestCase(unittest.IsolatedAsyncioTestCase):
 
     @classmethod
     def make_zero_export_controller(
-            cls, *, grid_power: float, inverter_power: float = 4000.0,
-            limit_pct: float = 50.0, capacity: float = 8000.0,
+            cls,
+            *,
+            grid_power: float,
+            inverter_power: float = 4000.0,
+            limit_pct: float = 50.0,
+            capacity: float = 8000.0,
             discharge_power: float = 0.0,
     ) -> tuple[ModbusPowerController, AsyncMock, AsyncMock]:
         controller = cls.make_controller({})
@@ -602,3 +682,111 @@ class ModbusPowerControllerTestCase(unittest.IsolatedAsyncioTestCase):
             await controller.disable_battery()
         self.assertIs(caught.exception, failure)
         set_register.assert_awaited_once_with('master/StorCtl_Mod', 0)
+
+    def _manage_test_controller(self, controller: ModbusPowerController) -> control_loop._ControlState:
+        """
+        Install the simulated controller through the control loop's normal command manager.
+        """
+        state = control_loop._ControlState()
+        manager = state.manage_controller(controller, None)
+        state.connections.controller_slot.set_occupant(manager)
+        self.addAsyncCleanup(manager.close)
+        return state
+
+    async def test_battery_retries_reread_partial_writes_for_every_mode(self) -> None:
+        # Verify failed writes and readbacks, then retry against the simulated battery's actual register state.
+        modes = {
+            BatteryCommand.ENABLE: (0, 100, 100, 0),
+            BatteryCommand.DISABLE: (3, 0, 0, 0),
+            BatteryCommand.FORCE_CHARGE: (2, 100, -100, 1),
+            BatteryCommand.FORCE_DISCHARGE: (1, -100, 100, 0),
+            BatteryCommand.CHARGE_ONLY: (3, 100, 0, 0),
+            BatteryCommand.DISCHARGE_ONLY: (3, 0, 100, 0),
+        }
+        for command, (storage_mode, charge_rate, discharge_rate, grid_charge) in modes.items():
+            for fail_readback in (False, True):
+                with self.subTest(command=command, fail_readback=fail_readback):
+                    device = _SimulatedCommandTransport((1, 113), fail_readback=fail_readback)
+                    state = self._manage_test_controller(device.controller)
+                    requested = BatteryMode(command=command)
+                    await state.control.request_battery_mode(command)
+
+                    async with state.connections.lock:
+                        await control_loop._control_step(state)
+                    self.assertEqual(state.prev_control.control_mode.battery_mode, requested)
+                    self.assertIsNone(state.prev_control.battery_commanded_mode)
+                    self.assertEqual(state.health.severity, Severity.WARNING)
+                    self.assertEqual(device.values[1, 106], 0)
+                    self.assertEqual(device.values[1, 114], charge_rate & 0xFFFF)
+                    self.assertEqual(device.values[1, 113], 25)
+                    self.assertEqual(device.values[1, 108], 5)
+                    device.client.write_registers.assert_awaited_with(
+                        113, values=[discharge_rate & 0xFFFF], device_id=1,
+                    )
+
+                    device.client.read_holding_registers.reset_mock()
+                    device.client.write_registers.reset_mock()
+                    async with state.connections.lock:
+                        await control_loop._control_step(state)
+
+                    self.assertEqual(device.client.read_holding_registers.call_args_list[0],
+                                     call(106, count=1, device_id=1))
+                    self.assertNotIn(call(114, values=[charge_rate & 0xFFFF], device_id=1),
+                                     device.client.write_registers.call_args_list)
+                    self.assertEqual(device.values[1, 106], storage_mode)
+                    self.assertEqual(device.values[1, 114], charge_rate & 0xFFFF)
+                    self.assertEqual(device.values[1, 113], discharge_rate & 0xFFFF)
+                    self.assertEqual(device.values[1, 118], grid_charge)
+                    self.assertEqual(device.values[1, 108], 13)
+                    self.assertEqual(state.prev_control.battery_commanded_mode, requested)
+                    self.assertEqual(state.health.severity, Severity.LIVE)
+
+    async def test_inverter_retries_after_partial_writes_across_devices(self) -> None:
+        # Exercise all inverter modes across two devices and recompute ZERO_EXPORT from fresh telemetry.
+        duration = int(Constants.CONTROL_DURATION.total_seconds())
+        modes = {
+            InverterCommand.ENABLE: (1000, 1000, 0, 23),
+            InverterCommand.DISABLE: (0, 0, 1, duration),
+            InverterCommand.FIXED_LIMIT: (350, 350, 1, duration),
+            InverterCommand.ZERO_EXPORT: (250, 410, 1, duration),
+        }
+        for command, (first_limit, retry_limit, enabled, reversion) in modes.items():
+            for fail_readback in (False, True):
+                with self.subTest(command=command, fail_readback=fail_readback):
+                    device = _SimulatedCommandTransport((2, 6), fail_readback=fail_readback)
+                    state = self._manage_test_controller(device.controller)
+                    requested = (
+                        FixedLimitInverterMode(limit_pct=35) if command is InverterCommand.FIXED_LIMIT
+                        else SimpleInverterMode(command=command)
+                    )
+                    await state.control.update(ControlUpdate(inverter_mode=requested))
+
+                    async with state.connections.lock:
+                        await control_loop._control_step(state)
+                    self.assertEqual(state.prev_control.control_mode.inverter_mode, requested)
+                    self.assertIsNone(state.prev_control.inverter_commanded_mode)
+                    self.assertEqual(state.health.severity, Severity.WARNING)
+                    self.assertEqual(device.values[1, 6], first_limit)
+                    self.assertEqual(device.values[2, 6], 600)
+                    self.assertEqual(device.values[1, 8], 5)
+                    self.assertEqual(device.values[2, 8], 5)
+                    device.client.write_registers.assert_awaited_with(6, values=[first_limit], device_id=2)
+
+                    # ZERO_EXPORT starts from the mixed 25% and 60% limits and fresh grid power.
+                    device.grid_power = -1200
+                    device.client.read_holding_registers.reset_mock()
+                    device.client.write_registers.reset_mock()
+                    async with state.connections.lock:
+                        await control_loop._control_step(state)
+
+                    self.assertEqual(device.client.read_holding_registers.call_args_list[0],
+                                     call(6, count=19, device_id=1))
+                    if command is not InverterCommand.ZERO_EXPORT:
+                        self.assertNotIn(call(6, values=[retry_limit], device_id=1),
+                                         device.client.write_registers.call_args_list)
+                    for inverter in (1, 2):
+                        self.assertEqual(device.values[inverter, 6], retry_limit)
+                        self.assertEqual(device.values[inverter, 8], reversion)
+                        self.assertEqual(device.values[inverter, 10], enabled)
+                    self.assertEqual(state.prev_control.inverter_commanded_mode, requested)
+                    self.assertEqual(state.health.severity, Severity.LIVE)

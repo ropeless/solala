@@ -1,7 +1,12 @@
-from enum import Enum, auto
+"""
+Simulate controller telemetry and commands for testing and demos.
+"""
+
+from enum import auto
 from functools import partial
 
 from solala.delegates.power_controller.power_controller import PowerController, PowerStatus
+from solala.modes.modes import BatteryCommand, InverterCommand
 from solala.registers.register import CallRegister
 from solala.registers.register_bank import RegisterBank
 from solala.registers.types import RegisterValue, check_value
@@ -11,30 +16,6 @@ from solala.utils.dummy_failure import (
     DummyFailure, FailureLocation as BaseFailureLocation, async_maybe_inject_failure, get_dummy_failure_info,
     maybe_inject_failure,
 )
-
-
-class BatteryMode(Enum):
-    """
-    Operating modes supported by the dummy battery simulation.
-    """
-
-    ENABLE = auto()
-    DISABLE = auto()
-    FORCE_CHARGE = auto()
-    FORCE_DISCHARGE = auto()
-    CHARGE_ONLY = auto()
-    DISCHARGE_ONLY = auto()
-
-
-class InverterMode(Enum):
-    """
-    Operating modes supported by the dummy inverter simulation.
-    """
-
-    ENABLE = auto()
-    DISABLE = auto()
-    FIXED_LIMIT = auto()
-    ZERO_EXPORT = auto()
 
 
 class FailureLocation(BaseFailureLocation):
@@ -105,8 +86,8 @@ class DummyPowerController(PowerController):
         self.battery_power = 0
         self.grid_power = 0
         self.solar_power = 0
-        self.battery_mode: BatteryMode = BatteryMode.ENABLE
-        self.inverter_mode: InverterMode = InverterMode.ENABLE
+        self.battery_mode: BatteryCommand = BatteryCommand.ENABLE
+        self.inverter_mode: InverterCommand = InverterCommand.ENABLE
 
         self.inverter_limit: float = inverter_limit
         self.max_charge_param: float = max_charge_param
@@ -136,6 +117,9 @@ class DummyPowerController(PowerController):
         return {**self._connection_values(), 'failure': get_dummy_failure_info(self.failure)}
 
     def _connection_values(self) -> dict[str, int | float | str]:
+        """
+        Describe the simulated controller's operating parameters and current modes.
+        """
         return {
             'connection': self.__class__.__name__,
             'battery_mode': self.battery_mode.name,
@@ -159,6 +143,9 @@ class DummyPowerController(PowerController):
         return self.registers
 
     async def get_status(self) -> PowerStatus:
+        """
+        Advance the simulation and return a snapshot of the resulting power status.
+        """
         await async_maybe_inject_failure(FailureLocation.get_status, self.failure)
         self.update_status()
         return PowerStatus(
@@ -177,47 +164,47 @@ class DummyPowerController(PowerController):
 
     async def enable_battery(self) -> None:
         await async_maybe_inject_failure(FailureLocation.enable_battery, self.failure)
-        self.battery_mode = BatteryMode.ENABLE
+        self.battery_mode = BatteryCommand.ENABLE
         self.update_status()
 
     async def disable_battery(self) -> None:
         await async_maybe_inject_failure(FailureLocation.disable_battery, self.failure)
-        self.battery_mode = BatteryMode.DISABLE
+        self.battery_mode = BatteryCommand.DISABLE
         self.update_status()
 
     async def charge_only(self) -> None:
         await async_maybe_inject_failure(FailureLocation.charge_only, self.failure)
-        self.battery_mode = BatteryMode.CHARGE_ONLY
+        self.battery_mode = BatteryCommand.CHARGE_ONLY
         self.update_status()
 
     async def discharge_only(self) -> None:
         await async_maybe_inject_failure(FailureLocation.discharge_only, self.failure)
-        self.battery_mode = BatteryMode.DISCHARGE_ONLY
+        self.battery_mode = BatteryCommand.DISCHARGE_ONLY
         self.update_status()
 
     async def force_charge(self) -> None:
         await async_maybe_inject_failure(FailureLocation.force_charge, self.failure)
-        self.battery_mode = BatteryMode.FORCE_CHARGE
+        self.battery_mode = BatteryCommand.FORCE_CHARGE
         self.update_status()
 
     async def force_discharge(self) -> None:
         await async_maybe_inject_failure(FailureLocation.force_discharge, self.failure)
-        self.battery_mode = BatteryMode.FORCE_DISCHARGE
+        self.battery_mode = BatteryCommand.FORCE_DISCHARGE
         self.update_status()
 
     async def enable_inverter(self) -> None:
         await async_maybe_inject_failure(FailureLocation.enable_inverter, self.failure)
-        self.inverter_mode = InverterMode.ENABLE
+        self.inverter_mode = InverterCommand.ENABLE
         self.update_status()
 
     async def disable_inverter(self, *, change_duration: int) -> None:
         await async_maybe_inject_failure(FailureLocation.disable_inverter, self.failure)
-        self.inverter_mode = InverterMode.DISABLE
+        self.inverter_mode = InverterCommand.DISABLE
         self.update_status()
 
     async def zero_export(self, *, change_duration: int) -> None:
         await async_maybe_inject_failure(FailureLocation.zero_export, self.failure)
-        self.inverter_mode = InverterMode.ZERO_EXPORT
+        self.inverter_mode = InverterCommand.ZERO_EXPORT
         self.update_status()
 
     async def fixed_limit(self, pct: float, *, change_duration: int) -> None:
@@ -226,7 +213,7 @@ class DummyPowerController(PowerController):
         """
         await async_maybe_inject_failure(FailureLocation.fixed_limit, self.failure)
         self.power_limit = pct
-        self.inverter_mode = InverterMode.FIXED_LIMIT
+        self.inverter_mode = InverterCommand.FIXED_LIMIT
         self.update_status()
 
     def update_status(self) -> None:
@@ -257,57 +244,57 @@ class DummyPowerController(PowerController):
         discharge_limit = max_discharge_param if self.state_of_charge > 0 else 0
 
         match self.inverter_mode:
-            case InverterMode.ENABLE:
+            case InverterCommand.ENABLE:
                 self.power_limit = 100
                 self.solar_power = max_generation
 
-            case InverterMode.DISABLE:
+            case InverterCommand.DISABLE:
                 self.power_limit = 0
                 self.solar_power = 0
 
-            case InverterMode.FIXED_LIMIT:
+            case InverterCommand.FIXED_LIMIT:
                 # self.power_limit is set externally
                 self.solar_power = max_generation * (self.power_limit / 100)
 
-            case InverterMode.ZERO_EXPORT:
+            case InverterCommand.ZERO_EXPORT:
                 # adjusted later
                 self.power_limit = 100
                 self.solar_power = max_generation
 
         power_in: float = self.solar_power
         if (
-                self.battery_mode == BatteryMode.FORCE_DISCHARGE
-                and self.inverter_mode != InverterMode.DISABLE
+                self.battery_mode == BatteryCommand.FORCE_DISCHARGE
+                and self.inverter_mode != InverterCommand.DISABLE
         ):
             power_in += max(max_discharge_param, discharge_limit)
 
         power_out: float = self.house_power
-        if self.battery_mode == BatteryMode.FORCE_CHARGE:
+        if self.battery_mode == BatteryCommand.FORCE_CHARGE:
             power_out += max(max_charge_param, charge_limit)
 
         excess_power: float = power_in - power_out
 
-        if self.inverter_mode == InverterMode.DISABLE:
+        if self.inverter_mode == InverterCommand.DISABLE:
             self.battery_power = 0
         else:
             match self.battery_mode:
-                case BatteryMode.ENABLE:
+                case BatteryCommand.ENABLE:
                     if excess_power >= 0:
                         self.battery_power = min(excess_power, charge_limit)
                     else:
                         self.battery_power = -min(-excess_power, discharge_limit)
-                case BatteryMode.DISABLE:
+                case BatteryCommand.DISABLE:
                     self.battery_power = 0
-                case BatteryMode.FORCE_CHARGE:
+                case BatteryCommand.FORCE_CHARGE:
                     self.battery_power = max(excess_power, max_charge_param)
-                case BatteryMode.FORCE_DISCHARGE:
+                case BatteryCommand.FORCE_DISCHARGE:
                     self.battery_power = min(excess_power, -max_discharge_param)
-                case BatteryMode.CHARGE_ONLY:
+                case BatteryCommand.CHARGE_ONLY:
                     if excess_power >= 0:
                         self.battery_power = min(excess_power, charge_limit)
                     else:
                         self.battery_power = 0
-                case BatteryMode.DISCHARGE_ONLY:
+                case BatteryCommand.DISCHARGE_ONLY:
                     if excess_power >= 0:
                         self.battery_power = 0
                     else:
@@ -315,7 +302,7 @@ class DummyPowerController(PowerController):
 
         self.grid_power = self.house_power + self.battery_power - self.solar_power
 
-        if self.inverter_mode == InverterMode.ZERO_EXPORT and self.grid_power < 0:
+        if self.inverter_mode == InverterCommand.ZERO_EXPORT and self.grid_power < 0:
             self.solar_power = max(0, self.solar_power + self.grid_power)
             self.power_limit = self.solar_power / max_generation * 100
             self.grid_power = self.house_power + self.battery_power - self.solar_power

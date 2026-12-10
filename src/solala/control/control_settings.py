@@ -22,12 +22,14 @@ A single `ControlSettings` object is created by the control loop module. It is t
 channel into the control loop. `ControlSettings` validates each update atomically, wakes
 the loop, and supplies a snapshot. It tracks request revisions
 so a late failure can only affect the reported mode for the request that
-was attempted. The injected persistence context coordinates saving
-accepted updates with changes to device connections.
+was attempted. The injected configuration update context serialises policy
+and parameter changes with delegate slot changes and queues a settings snapshot
+after applying the change.
 
-`ControlStepSettings` holds a detached `ControlMode` working copy and the
-battery and inverter request revisions captured for one loop step. The loop
-can modify its copy during policy evaluation. The revisions let
+`ControlStepSettings` holds the selected policy objects, a detached
+`ControlMode` working copy, and the battery and inverter request revisions
+captured for one control step. The control loop can modify the working copy
+during policy evaluation. The revisions let
 `ControlSettings` apply failure reports only to requests that are still current.
 
 """
@@ -39,7 +41,14 @@ from dataclasses import dataclass, fields, replace
 from sys import float_info
 
 from solala.control.control_loop_error import ControlLoopError
-from solala.control.control_mode import BatteryMode, BatteryPolicy, ControlMode, InverterMode, InverterPolicy
+from solala.control.control_mode import ControlMode
+from solala.modes.modes import BatteryCommand, BatteryMode, FixedLimitInverterMode, InverterCommand, InverterMode
+from solala.policies.policy import BatteryPolicy, InverterPolicy, NOCHANGE
+from solala.policies.standard_portfolio import (
+    IdleBatteryPolicy, IdleInverterPolicy, ManualBatteryPolicy, ManualFixedLimitPolicy, ManualInverterPolicy,
+    build_battery_portfolio, build_inverter_portfolio, manual_key,
+)
+from solala.utils.async_rlock import require_locks_held
 from solala.utils.ordered_async_rlock import OrderedAsyncRLock
 
 
@@ -51,8 +60,8 @@ class ControlUpdate:
 
     battery_mode: BatteryMode | None = None
     inverter_mode: InverterMode | None = None
-    battery_policy: BatteryPolicy | None = None
-    inverter_policy: InverterPolicy | None = None
+    battery_policy: str | None = None
+    inverter_policy: str | None = None
     fixed_limit_pct: float | None = None
     disable_export_price_threshold: float | None = None
     enable_export_price_threshold: float | None = None
@@ -63,88 +72,153 @@ class ControlUpdate:
 @dataclass(frozen=True)
 class ControlStepSettings:
     """
-    The control loop's working copy and the revisions it can report against.
+    The selected policies, working copy, and request revisions for a control step.
     """
 
     mode: ControlMode
+    battery_policy: BatteryPolicy
+    inverter_policy: InverterPolicy
     battery_revision: int
     inverter_revision: int
 
 
 class ControlSettings:
     """
-    Own user requests and the reported mode used by the loop and settings file.
+    Own operator requests and the reported mode used by the loop.
 
-    The persistence context coordinates changes with connection settings and
-    queues the full settings snapshot after a successful update.
+    The injected configuration update context owns admission and settings
+    snapshot queueing. ControlSettings owns validation and publication of
+    current policies and policy parameters.
     """
 
     def __init__(
             self,
             *,
-            persist_change: Callable[[], AbstractAsyncContextManager[object]] = nullcontext,
+            persist_change: Callable[[bool], AbstractAsyncContextManager[Callable[[], None] | None]] | None = None,
             on_update: Callable[[ControlMode], None] | None = None,
             changed: Event | None = None,
     ) -> None:
+        """
+        Initialise control requests and bind the hooks for configuration changes.
+
+        Args:
+            persist_change: Factory for the configuration update context. The
+                control loop provides admission and settings snapshot queueing.
+                Pass True if the request selects a policy or requests a manual mode.
+                The context may yield a check to run immediately before committing.
+            on_update: Callback invoked after applying the change and leaving
+                the configuration update context.
+            changed: Event used to wake the control loop.
+        """
         self._lock = OrderedAsyncRLock(20)
         self._persist_change = persist_change
         self._on_update = on_update
         self._changed = changed if changed is not None else Event()
         self._requested = ControlMode()
+        self._battery_policy: BatteryPolicy = IdleBatteryPolicy()
+        self._inverter_policy: InverterPolicy = IdleInverterPolicy()
         self._battery_revision = 0
         self._inverter_revision = 0
         self._battery_failed = False
         self._inverter_failed = False
 
-    async def request_battery_mode(self, mode: BatteryMode) -> None:
+    async def request_battery_mode(self, mode: BatteryCommand) -> None:
         """
         Request a battery mode and select manual battery policy.
         """
-        await self.update(ControlUpdate(battery_mode=mode, battery_policy=BatteryPolicy.MANUAL))
+        if not isinstance(mode, BatteryCommand):
+            raise ControlLoopError('Invalid battery command')
+        await self.update(ControlUpdate(battery_policy=manual_key(mode)))
 
-    async def request_inverter_mode(self, mode: InverterMode) -> None:
+    async def request_inverter_mode(self, mode: InverterCommand) -> None:
         """
         Request an inverter mode and select manual inverter policy.
         """
-        await self.update(ControlUpdate(inverter_mode=mode, inverter_policy=InverterPolicy.MANUAL))
+        if not isinstance(mode, InverterCommand):
+            raise ControlLoopError('Invalid inverter command')
+        await self.update(ControlUpdate(inverter_policy=manual_key(mode)))
 
     async def update(self, update: ControlUpdate) -> None:
         """
         Validate and apply the supplied settings as one user request.
 
         Raises:
-            ControlLoopError: If a mode is UNKNOWN or a parameter is invalid.
+            ControlLoopError: If a selected policy or parameter is invalid.
         """
-        if update.battery_mode is BatteryMode.UNKNOWN or update.inverter_mode is InverterMode.UNKNOWN:
-            raise ControlLoopError('UNKNOWN is not a requestable control mode')
         await self._apply(update)
 
     async def restore(self, update: ControlUpdate) -> None:
         """
-        Apply saved settings, allowing UNKNOWN modes from the settings file.
+        Apply saved portfolio selections and parameters through normal validation.
         """
         await self._apply(update)
 
     async def _apply(self, update: ControlUpdate) -> None:
+        """
+        Apply the policy and parameter stage of a configuration update.
+
+        Validate the merged request and resolve policy keys and parameters to
+        policy objects before publishing the full update under the settings
+        lock. Wake the control loop after assignment. The injected
+        configuration update context queues the settings snapshot on exit.
+        Invoke the reporting callback after leaving the context.
+        """
         changes = {
             field.name: value
             for field in fields(update)
             if (value := getattr(update, field.name)) is not None
         }
-        async with self._persist_change():
+        if isinstance(update.inverter_mode, FixedLimitInverterMode):
+            changes.setdefault('fixed_limit_pct', update.inverter_mode.limit_pct)
+        selects_policy = any(value is not None for value in (
+            update.battery_policy, update.inverter_policy, update.battery_mode, update.inverter_mode,
+        ))
+        persist = nullcontext() if self._persist_change is None else self._persist_change(selects_policy)
+        async with persist as check_commit:
             async with self._lock:
                 current = self._requested
                 candidate = replace(current, **changes)
+                if update.battery_mode is not None and update.battery_policy is None and (
+                        isinstance(self._battery_policy, (IdleBatteryPolicy, ManualBatteryPolicy))
+                ):
+                    candidate.battery_policy = manual_key(update.battery_mode.command)
+                if update.inverter_mode is not None and update.inverter_policy is None and (
+                        isinstance(self._inverter_policy, (IdleInverterPolicy, ManualInverterPolicy, ManualFixedLimitPolicy))
+                ):
+                    candidate.inverter_policy = manual_key(update.inverter_mode.command)
                 _validate(candidate)
-                if update.battery_mode is not None or candidate.battery_policy != current.battery_policy:
+                battery = build_battery_portfolio(
+                    start=candidate.start_charge_price_threshold, stop=candidate.stop_charge_price_threshold,
+                )
+                inverter = build_inverter_portfolio(
+                    percent=candidate.fixed_limit_pct, disable=candidate.disable_export_price_threshold,
+                    enable=candidate.enable_export_price_threshold,
+                )
+                battery_policy = battery.get(candidate.battery_policy)
+                inverter_policy = inverter.get(candidate.inverter_policy)
+                if battery_policy is None or inverter_policy is None:
+                    raise ControlLoopError('Unknown portfolio policy')
+                if isinstance(battery_policy, ManualBatteryPolicy):
+                    mode = battery_policy.execute({}, previous=current.battery_mode)
+                    if mode != NOCHANGE:
+                        candidate.battery_mode = mode
+                if isinstance(inverter_policy, (ManualInverterPolicy, ManualFixedLimitPolicy)):
+                    inverter_mode = inverter_policy.execute({}, previous=current.inverter_mode)
+                    if inverter_mode != NOCHANGE:
+                        candidate.inverter_mode = inverter_mode
+                if check_commit is not None:
+                    check_commit()
+                if update.battery_mode is not None or update.battery_policy is not None:
                     self._battery_revision += 1
-                if update.inverter_mode is not None or candidate.inverter_policy != current.inverter_policy:
+                if update.inverter_mode is not None or update.inverter_policy is not None:
                     self._inverter_revision += 1
-                if update.battery_mode is not None:
+                if update.battery_mode is not None or update.battery_policy is not None:
                     self._battery_failed = False
-                if update.inverter_mode is not None:
+                if update.inverter_mode is not None or update.inverter_policy is not None:
                     self._inverter_failed = False
                 self._requested = candidate
+                self._battery_policy = battery_policy
+                self._inverter_policy = inverter_policy
                 reported = self._reported_mode()
                 self._changed.set()
         if self._on_update is not None:
@@ -155,7 +229,17 @@ class ControlSettings:
         Return a detached copy of the requested settings.
         """
         async with self._lock:
-            return self._requested.copy()
+            return self.copy_requested_control()
+
+    def copy_requested_control(self) -> ControlMode:
+        """
+        Copy the current request and parameters synchronously on the owning loop.
+
+        The copy and publication are both synchronous on the owning event loop.
+        A caller assembling a settings snapshot acquires the connections lock
+        to keep the copy consistent with the connection settings.
+        """
+        return self._requested.copy()
 
     async def status_snapshot(self) -> ControlMode:
         """
@@ -164,48 +248,87 @@ class ControlSettings:
         async with self._lock:
             return self._reported_mode()
 
+    def reset_wakeup(self) -> Event:
+        """
+        Create the wakeup event for a new run and return it to the control loop.
+
+        Call after the previous run has stopped waiting on its event.
+
+        Returns:
+            The event that settings updates will signal during the new run.
+        """
+        self._changed = Event()
+        return self._changed
+
     async def take_for_step(self) -> ControlStepSettings:
         """
-        Take the next step's working copy and acknowledge the pending wakeup.
+        Capture resolved policies and a working copy for the next control step.
+
+        Capture both under the settings lock and acknowledge the pending wakeup.
         """
         async with self._lock:
             self._changed.clear()
-            return ControlStepSettings(self._reported_mode(), self._battery_revision, self._inverter_revision)
+            return ControlStepSettings(
+                mode=self._reported_mode(),
+                battery_policy=self._battery_policy,
+                inverter_policy=self._inverter_policy,
+                battery_revision=self._battery_revision,
+                inverter_revision=self._inverter_revision,
+            )
 
     async def report_failed_modes(self, step: ControlStepSettings, *, battery: bool, inverter: bool) -> None:
         """
-        Report failures only for requests still current when the step completes.
+        Record whether each still-current request has an uncertain one-shot outcome.
         """
         async with self._lock:
-            if battery and step.battery_revision == self._battery_revision:
-                self._battery_failed = True
-            if inverter and step.inverter_revision == self._inverter_revision:
-                self._inverter_failed = True
+            if step.battery_revision == self._battery_revision:
+                self._battery_failed = battery
+            if step.inverter_revision == self._inverter_revision:
+                self._inverter_failed = inverter
 
-    async def reset_for_controller_change(self) -> None:
+    @property
+    def lock(self) -> OrderedAsyncRLock:
         """
-        Reset mode and policy requests when the connection is replaced.
+        Expose the settings lock for controller configuration updates.
 
-        The connection change owns settings persistence.
+        Acquire it after the connections lock and before the cache lock.
         """
-        async with self._lock:
-            self._requested = replace(
-                self._requested,
-                battery_mode=BatteryMode.UNKNOWN,
-                inverter_mode=InverterMode.UNKNOWN,
-                battery_policy=BatteryPolicy.MANUAL,
-                inverter_policy=InverterPolicy.MANUAL,
-            )
-            self._battery_revision += 1
-            self._inverter_revision += 1
-            self._battery_failed = self._inverter_failed = False
+        return self._lock
+
+    def reset_for_controller_change(self) -> None:
+        """
+        Reset requested modes and current policies under the caller-held settings lock.
+
+        Advance both request revisions to discard late command outcomes from
+        the previous controller. The controller configuration update owns the
+        settings snapshot.
+
+        Raises:
+            RuntimeError: If the current task does not hold the settings lock.
+        """
+        require_locks_held(self._lock)
+        self._requested = replace(
+            self._requested,
+            battery_mode=None,
+            inverter_mode=None,
+            battery_policy='IDLE',
+            inverter_policy='IDLE',
+        )
+        self._battery_policy = IdleBatteryPolicy()
+        self._inverter_policy = IdleInverterPolicy()
+        self._battery_revision += 1
+        self._inverter_revision += 1
+        self._battery_failed = self._inverter_failed = False
 
     def _reported_mode(self) -> ControlMode:
+        """
+        Copy the requested state and report failed one-shot modes as unknown.
+        """
         mode = self._requested.copy()
         if self._battery_failed:
-            mode.battery_mode = BatteryMode.UNKNOWN
+            mode.battery_mode = None
         if self._inverter_failed:
-            mode.inverter_mode = InverterMode.UNKNOWN
+            mode.inverter_mode = None
         return mode
 
 

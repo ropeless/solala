@@ -105,8 +105,12 @@ class Fixture(TestCase):
         self.assertTrue(math.isnan(got), msg=msg)
 
     def assertArrayEqual(
-        self, got: Collection[Any], expect: Collection[Any], *,
-        msg: str | None = None, nan_equality: bool = False,
+            self,
+            got: Collection[Any],
+            expect: Collection[Any],
+            *,
+            msg: str | None = None,
+            nan_equality: bool = False,
     ) -> None:
         """
         Compare the positions and values of elements in nested collections.
@@ -128,13 +132,18 @@ class Fixture(TestCase):
             self.assertEqual(
                 got_item,
                 expect_item,
-                msg=_make_msg(msg, "at index ", idx_str, ": expected ", expect_item, ", got: ", got_item)
+                msg=_make_msg(msg, 'at index ', idx_str, ': expected ', expect_item, ', got: ', got_item)
             )
 
     def assertArrayAlmostEqual(
-        self, got: Collection[Any], expect: Collection[Any], *,
-        places: int | None = None, delta: Any = None,
-        msg: str | None = None, nan_equality: bool = False,
+            self,
+            got: Collection[Any],
+            expect: Collection[Any],
+            *,
+            places: int | None = None,
+            delta: Any = None,
+            msg: str | None = None,
+            nan_equality: bool = False,
     ) -> None:
         """
         Compare nested collections using unittest's numeric tolerance.
@@ -148,7 +157,7 @@ class Fixture(TestCase):
             self.assertEqual(
                 got_idx,
                 expect_idx,
-                msg=_make_msg(msg, "shapes diverge: expected index", expect_idx, ", got index: ", expect_idx)
+                msg=_make_msg(msg, 'shapes diverge: expected index', expect_idx, ', got index: ', expect_idx)
             )
             if nan_equality and math.isnan(got_item) and math.isnan(expect_item):
                 continue
@@ -158,17 +167,21 @@ class Fixture(TestCase):
                 expect_item,
                 places=places,
                 delta=delta,
-                msg=_make_msg(msg, "at index ", idx_str, ": expected ", expect_item, ", got: ", got_item)
+                msg=_make_msg(msg, 'at index ', idx_str, ': expected ', expect_item, ', got: ', got_item)
             )
 
     def assertNDArrayEqual(
-        self, got: np.ndarray, expect: np.ndarray, *,
-        msg: str | None = None, nan_equality: bool = False,
+            self,
+            got: np.ndarray,
+            expect: np.ndarray,
+            *,
+            msg: str | None = None,
+            nan_equality: bool = False,
     ) -> None:
         """
         Compare NumPy array shapes and corresponding values exactly.
         """
-        self.assertEqual(got.shape, expect.shape, msg=_make_msg(msg, "shape: expected ", expect, ", got: ", got))
+        self.assertEqual(got.shape, expect.shape, msg=_make_msg(msg, 'shape: expected ', expect, ', got: ', got))
         for idx in np.ndindex(expect.shape):
             got_i = got.item(idx)
             expect_i = expect.item(idx)
@@ -178,7 +191,7 @@ class Fixture(TestCase):
             self.assertEqual(
                 got_i,
                 expect_i,
-                msg=_make_msg(msg, "at index ", idx_str, ": expected ", expect_i, ", got: ", got_i)
+                msg=_make_msg(msg, 'at index ', idx_str, ': expected ', expect_i, ', got: ', got_i)
             )
 
     def assertNDArrayAlmostEqual(
@@ -194,7 +207,7 @@ class Fixture(TestCase):
         """
         Compare NumPy array shapes and values using unittest's numeric tolerance.
         """
-        self.assertEqual(got.shape, expect.shape, msg=_make_msg(msg, "shape: expected ", expect, ", got: ", got))
+        self.assertEqual(got.shape, expect.shape, msg=_make_msg(msg, 'shape: expected ', expect, ', got: ', got))
         for idx in np.ndindex(expect.shape):
             got_i = got.item(idx)
             expect_i = expect.item(idx)
@@ -206,12 +219,10 @@ class Fixture(TestCase):
                 expect_i,
                 places=places,
                 delta=delta,
-                msg=_make_msg(msg, "at index ", idx_str, ": expected ", expect_i, ", got: ", got_i)
+                msg=_make_msg(msg, 'at index ', idx_str, ': expected ', expect_i, ', got: ', got_i)
             )
 
-    def assertArraySetEqual(
-        self, got: Collection[Any], expect: Collection[Any], *, msg: str | None = None,
-    ) -> None:
+    def assertArraySetEqual(self, got: Collection[Any], expect: Collection[Any], *, msg: str | None = None) -> None:
         """
         Compare collection lengths and unique elements, ignoring order.
         """
@@ -225,7 +236,7 @@ class Fixture(TestCase):
             self.assertIn(
                 elem,
                 got,
-                msg=_make_msg(msg, "expected ", expect, ", got: ", got)
+                msg=_make_msg(msg, 'expected ', expect, ', got: ', got)
             )
 
     def assertDictAlmostEqual(
@@ -263,7 +274,7 @@ def _make_msg(orig_msg: str | None, *parts: object) -> str:
     """
     msg = ''.join(str(part) for part in parts)
     if orig_msg is not None:
-        msg += ", "
+        msg += ', '
         msg += str(orig_msg)
     return msg
 

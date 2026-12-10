@@ -1,5 +1,9 @@
 #!/usr/bin/env python
 
+"""
+Discover and run the project test suite, including modules with custom suites.
+"""
+
 import sys
 from pathlib import Path
 from collections.abc import Iterator
@@ -11,16 +15,16 @@ TEST_VERBOSITY: int = 2
 NUMBER_OF_RUNS: int = 1
 
 
-def test_modules() -> list[str]:
+def find_test_modules() -> list[str]:
     """
     Find test modules in this folder and its test subpackages.
     """
     root = Path(__file__).parent
-    modules = list(_test_modules_r(root.name, root))
+    modules = list(_find_test_modules_r(root.name, root))
     return modules
 
 
-def _test_modules_r(prefix: str, folder: Path) -> Iterator[str]:
+def _find_test_modules_r(prefix: str, folder: Path) -> Iterator[str]:
     """
     Discover tests recursively through Python packages.
     """
@@ -28,7 +32,7 @@ def _test_modules_r(prefix: str, folder: Path) -> Iterator[str]:
         if file.name.startswith('test_') and file.suffix == '.py' and file.is_file():
             yield f'{prefix}.{file.stem}'
         elif not file.name.startswith('_') and (file / '__init__.py').is_file():
-            yield from _test_modules_r(f'{prefix}.{file.name}', file)
+            yield from _find_test_modules_r(f'{prefix}.{file.name}', file)
 
 
 def main() -> int:
@@ -39,7 +43,7 @@ def main() -> int:
     if NUMBER_OF_RUNS < 0:
         raise ValueError(f'Number of runs cannot be negative: {NUMBER_OF_RUNS}')
 
-    test_modules_to_run = test_modules()
+    test_modules_to_run = find_test_modules()
     results = []
 
     for _ in range(NUMBER_OF_RUNS):

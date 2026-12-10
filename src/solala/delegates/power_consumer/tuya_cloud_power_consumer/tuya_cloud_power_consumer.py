@@ -1,3 +1,7 @@
+"""
+Manage status reads and switching through the Tuya cloud API.
+"""
+
 import asyncio
 import math
 from collections.abc import AsyncIterator, Callable
@@ -15,7 +19,7 @@ from solala.utils.json_extras import JSONDict
 from solala.utils.micro_cache import AsyncMicroCache
 from solala.utils.type_extras import check_num, check_bool, check_non_negative
 
-API_ENDPOINT = "https://openapi.tuyaeu.com"
+API_ENDPOINT = 'https://openapi.tuyaeu.com'
 
 # Tuya's standard socket status set and smart metering socket profile.
 _REGISTER_TYPES: dict[str, RegisterType] = {
@@ -155,6 +159,9 @@ class TuyaCloudPowerConsumer(PowerConsumer):
         return reg_bank
 
     async def get_status(self) -> ConsumerStatus:
+        """
+        Scale the device's reported electrical values and include accumulated energy when available.
+        """
         device_status: JSONDict = await self._cache()
         voltage: float = check_num(device_status['cur_voltage']) * self._voltage_scale_factor
         current: float = check_num(device_status['cur_current']) * self._current_scale_factor * self._calibration_factor
@@ -166,7 +173,7 @@ class TuyaCloudPowerConsumer(PowerConsumer):
             try:
                 accumulated_energy = check_non_negative(device_status['add_ele'])
             except (KeyError, TypeError, ValueError) as err:
-                LOGGER.warning('Tuya accumulated energy unavailable: %r', err)
+                LOGGER.warning(f'Tuya accumulated energy unavailable: {err!r}')
         return ConsumerStatus(
             voltage=voltage,
             current=current,
@@ -217,14 +224,36 @@ class TuyaCloudPowerConsumer(PowerConsumer):
             self._tuya.session.close()
 
     async def _request[R, **P](self, call: Callable[P, R], *args: P.args, **kwargs: P.kwargs) -> R:
+        """
+        Run one SDK request while the delegate transaction owns the session.
+
+        Cancellation withdraws a request that has not started. Once the SDK
+        call starts, wait for the worker to release the session and discard
+        its outcome before propagating cancellation.
+        """
+        cancelled = Event()
+
         def request() -> R:
-            # The thread owns the lock even if the awaiting coroutine is cancelled.
             with self._session_lock:
+                if cancelled.is_set():
+                    raise asyncio.CancelledError
                 if self._closing.is_set():
                     raise ConnectionError('Tuya Cloud session is closing or closed')
                 return call(*args, **kwargs)
 
-        return await asyncio.to_thread(request)
+        worker = asyncio.create_task(asyncio.to_thread(request))
+        try:
+            return await asyncio.shield(worker)
+        except asyncio.CancelledError:
+            cancelled.set()
+            while not worker.done():
+                try:
+                    await asyncio.wait((worker,))
+                except asyncio.CancelledError:
+                    continue
+            if not worker.cancelled():
+                worker.exception()
+            raise
 
     async def _get_register_keys(self) -> AsyncIterator[tuple[str, RegisterType]]:
         """

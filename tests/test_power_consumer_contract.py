@@ -1,9 +1,14 @@
+"""
+Verify the shared consumer and switch register contracts.
+"""
+
 import asyncio
 import unittest
 from threading import Event
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from solala.control import control_loop
+from solala.control.power_consumer_manager import PowerConsumerManager
 from solala.delegates.power_consumer.dummy_power_consumer.dummy_power_consumer import DummyPowerConsumer
 from solala.delegates.power_consumer.tuya_cloud_power_consumer.tuya_cloud_power_consumer import TuyaCloudPowerConsumer
 from solala.registers.errors import ReadOnlyError
@@ -103,7 +108,7 @@ class PowerConsumerContractTestCase(unittest.IsolatedAsyncioTestCase):
 
     async def test_factory_forwards_dummy_options(self) -> None:
         config = DummyConsumerConnection(can_switch=False, include_accumulated_energy=False)
-        consumer = control_loop._connect_dummy_consumer(config)
+        consumer = await control_loop._prepare_dummy_consumer(config)
         self.assertFalse(consumer.can_switch)
         self.assertIsNone((await consumer.get_status()).accumulated_energy)
 
@@ -113,8 +118,14 @@ class PowerConsumerContractTestCase(unittest.IsolatedAsyncioTestCase):
             include_accumulated_energy=True, cache_duration=42, connect_timeout=2.5, read_timeout=8.0,
         )
         state = control_loop._ControlState()
+        registers = control_loop.RegisterManager(
+            control_registers=EMPTY_REGISTER_BANK,
+            get_power_status=control_loop.get_power_status,
+            get_price_now=control_loop.get_price_now,
+        )
         with (
             patch.object(control_loop, '_CONTROL_STATE', state),
+            patch.object(control_loop, '_REGISTERS', registers),
             patch.object(control_loop, 'log_info'),
             patch('solala.control.control_loop.TuyaCloudPowerConsumer', autospec=True) as factory,
         ):
@@ -137,7 +148,7 @@ class PowerConsumerContractTestCase(unittest.IsolatedAsyncioTestCase):
         default_config = MatterConnection.model_validate(config.model_dump(exclude={'cache_duration'}))
         self.assertEqual(default_config.cache_duration, 0.1)
         restored = MatterConnection.model_validate_json(config.model_dump_json())
-        consumer = control_loop._connect_matter(restored)
+        consumer = await control_loop._prepare_matter(restored)
         async with consumer:
             info = consumer.get_connection_info()
             self.assertEqual(info['timeout'], 12.0)
@@ -148,7 +159,7 @@ class PowerConsumerContractTestCase(unittest.IsolatedAsyncioTestCase):
         config = TuyaLocalConnection(
             host='localhost', device_id='device', local_key='secret', timeout=2.5, cache_duration=0.4,
         )
-        consumer = control_loop._connect_tuya_local(config)
+        consumer = await control_loop._prepare_tuya_local(config)
         async with consumer:
             info = consumer.get_connection_info()
             self.assertEqual(info['timeout'], 2.5)
@@ -157,9 +168,13 @@ class PowerConsumerContractTestCase(unittest.IsolatedAsyncioTestCase):
 
     async def test_tesla_factory_reports_configured_timing(self) -> None:
         config = TeslaWallConnectorConnection(address='127.0.0.1', timeout=2.5, cache_duration=0.4)
-        with patch('httpx.AsyncClient', autospec=True) as client:
-            consumer = control_loop._connect_tesla_wall_connector(config)
-        client.assert_called_once_with(timeout=2.5)
+        trust_context = object()
+        with (
+            patch('httpx.create_ssl_context', return_value=trust_context),
+            patch('httpx.AsyncClient', autospec=True) as client,
+        ):
+            consumer = await control_loop._prepare_tesla_wall_connector(config)
+        client.assert_called_once_with(verify=trust_context, timeout=2.5)
         async with consumer:
             info = consumer.get_connection_info()
             self.assertEqual(info['timeout'], 2.5)
@@ -173,6 +188,7 @@ class TuyaSwitchContractTestCase(unittest.IsolatedAsyncioTestCase):
     """
 
     async def test_close_waits_for_cancelled_request_to_leave_sdk_session(self) -> None:
+        # Keep the request open through cancellation until the worker releases the session.
         started = asyncio.Event()
         release = Event()
         loop = asyncio.get_running_loop()
@@ -189,14 +205,17 @@ class TuyaSwitchContractTestCase(unittest.IsolatedAsyncioTestCase):
         try:
             await asyncio.wait_for(started.wait(), 1)
             request.cancel()
-            with self.assertRaises(asyncio.CancelledError):
-                await request
+            await asyncio.sleep(0)
+            request.cancel()
             closing = asyncio.create_task(self.consumer.close())
             await asyncio.sleep(0)
             self.client.session.close.assert_not_called()
+            self.assertFalse(request.done())
             self.assertFalse(closing.done())
         finally:
             release.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await request
             if closing is not None:
                 await closing
         await self.consumer.close()
@@ -204,6 +223,46 @@ class TuyaSwitchContractTestCase(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ConnectionError):
             await self.consumer.get_status()
         self.client.get.assert_called_once()
+
+    async def test_retirement_drain_waits_for_the_sdk_worker(self) -> None:
+        # Keep the manager's drain pending while a retired request uses the session.
+        started = asyncio.Event()
+        release = Event()
+        loop = asyncio.get_running_loop()
+
+        def get_status(_: str) -> dict:
+            """
+            Hold the worker thread in the SDK call while the delegate manager drains.
+            """
+            loop.call_soon_threadsafe(started.set)
+            if not release.wait(3):
+                raise TimeoutError('test did not release request')
+            return {'success': True, 'result': []}
+
+        self.client.get.side_effect = get_status
+        on_status_complete = Mock()
+        manager = PowerConsumerManager(
+            consumer=self.consumer,
+            on_status_complete=on_status_complete,
+            on_registers_complete=Mock(),
+            consumer_name='test consumer',
+        )
+        drain = None
+        try:
+            manager.try_get_status()
+            await asyncio.wait_for(started.wait(), 1)
+            manager.begin_drain()
+            drain = asyncio.create_task(manager.wait_drained())
+            finished, _ = await asyncio.wait((drain,), timeout=0.1)
+            self.assertFalse(finished)
+            self.client.session.close.assert_not_called()
+        finally:
+            release.set()
+            if drain is not None:
+                await drain
+            await manager.close()
+        on_status_complete.assert_not_called()
+        self.client.session.close.assert_called_once_with()
 
     def setUp(self) -> None:
         with patch(

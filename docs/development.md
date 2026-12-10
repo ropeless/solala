@@ -9,13 +9,8 @@ the [testing protocol](testing-protocol.md).
 
 ### Run the tests
 
-The tests use Python's built-in `unittest` framework. Follow the
-[test setup instructions](testing-protocol.md#running-the-suite), then run
-the full suite from the repository root:
-
-```sh
-python -m tests.all_tests
-```
+Follow [Running the suite](testing-protocol.md#running-the-suite) for dependency
+setup and the test commands.
 
 Some integrations communicate with external hardware or services. Use the
 dummy implementations for development when those dependencies are unavailable,
@@ -23,8 +18,10 @@ and do not assume that running tests exercises real-device behaviour.
 
 ### Add a device or service integration
 
-The control loop depends on abstract delegate interfaces rather than vendor
-APIs. To introduce another implementation:
+The control loop depends on abstract delegate interfaces. The
+[control runtime design](control-runtime-design.md#delegate-ownership-and-lifecycles)
+defines intended preparation, transaction and retirement responsibilities. The steps
+below describe the current integration entry points.
 
 1. Choose the relevant interface under `src/solala/delegates/`:
    `PowerController` for inverter and battery control, `PowerPricer` for
@@ -41,6 +38,8 @@ APIs. To introduce another implementation:
 4. Add tests for normal operation, failures and clean-up. Test with dummy
    dependencies before connecting real equipment.
 
-The interfaces and their method docstrings define the expected behaviour.
-In particular, keep device-specific protocols inside delegates rather than
-introducing vendor-specific logic into the control loop or web interface.
+Use the interfaces and method docstrings for the current API. Keep device-specific
+protocols inside delegates. When implementing the intended lifecycle, cover preparation
+failure and cancellation, queued and active transactions during retirement, and stale
+register references after replacement. Use the [testing protocol](testing-protocol.md)
+for isolated tests.

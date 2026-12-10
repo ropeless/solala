@@ -1,3 +1,7 @@
+"""
+Define the delegate interface for tariffs, forecasts, and demand windows.
+"""
+
 from abc import ABC, abstractmethod
 from datetime import date, datetime
 from types import TracebackType
@@ -5,6 +9,9 @@ from typing import Self
 
 from solala.delegates.power_pricer.price import Price
 from solala.utils.json_extras import JSONDict
+
+
+type PossibleDemandWindow = tuple[datetime, datetime] | None
 
 
 class PowerPricer(ABC):
@@ -39,7 +46,7 @@ class PowerPricer(ABC):
         ...
 
     @abstractmethod
-    async def get_demand_window(self, day: date) -> tuple[datetime, datetime] | None:
+    async def get_demand_window(self, day: date) -> PossibleDemandWindow:
         """
         Get the demand window for the given day, if active.
 

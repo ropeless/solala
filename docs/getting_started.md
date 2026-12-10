@@ -44,8 +44,9 @@ and a solar forecast. It runs without hardware, service credentials, or a databa
    DEMO_LOG_FORMAT = '%(levelname)s: %(message)s'
    ```
 
-   The example disables settings persistence and generates a fresh storage
-   secret each time the server starts.
+   Set `DUMMY_SETTINGS_PATH` to `None` to disable dummy settings persistence, as
+   shown here. To save dummy settings, supply a file path. The example also
+   generates a fresh storage secret each time the server starts.
 
 2. Start the server from the checkout root.
 
@@ -76,8 +77,9 @@ PostgreSQL for historical data.
 Copy the [full configuration template](examples/example_local_config.py) to a directory
 on your Python path as `local_config.py`. Replace the sample values with your
 inverter addresses, Amber API token and NMI, solar installation parameters,
-and any consumer or database credentials. The demos also read environment
-variables for settings absent from `local_config.py`.
+and any consumer or database credentials. Set `SOLALA_STORAGE_SECRET` to a
+fresh random value, such as the output of `secrets.token_hex(32)`. The demos
+also read environment variables for settings absent from `local_config.py`.
 Keep your populated configuration out of version control. Edit
 `demo_server.py` if your system does not use all of these integrations.
 
@@ -93,11 +95,43 @@ MATTER_SERVER_PORT = 5580
 MATTER_DEVICE_IDS = {1: 'plug_1'}
 ```
 
-Run it from the repository checkout:
+Run it from the repository checkout.
 
-```sh
+**PowerShell**
+
+```powershell
+$env:PYTHONPATH = 'src'
 poetry run python -m solala_demo.demo_server
 ```
+
+**POSIX shell**
+
+```sh
+PYTHONPATH=src poetry run python -m solala_demo.demo_server
+```
+
+The current real-hardware demo tries saved settings at `SETTINGS_PATH` first
+unless `FORCE_SETTINGS` is true. If the saved settings file is unavailable or
+cannot be read as a settings document, the demo uses the supplied `Settings`.
+A delegate connection failure leaves the chosen settings source in effect and
+startup continues with the other elements. An existing snapshot can contain active
+control policies, so check which settings will be applied before starting with
+real equipment.
+
+To supply a policy in startup settings, pass a portfolio description such as
+`inverter_portfolio={'type': 'standard', 'selected': 'MANUAL(FIXED_LIMIT)'}`.
+Use `battery_portfolio` for battery entries, such as `CHEAP_CHARGE`.
+See the [control guide](control.md) for the available selections.
+If upgrading from a settings file with separate mode and policy fields,
+start with supplied portfolio settings and save a fresh file.
+
+The real-hardware demo builds its inverter, price, forecast and database connections
+from the template and adds consumers based on the configured devices. Remove unused
+consumer entries or customise the demo's settings construction as appropriate.
+`DATABASE_WRITE` governs measurement recording, independently of saving Solala settings.
+Set it to false to read existing history without recording new measurements.
+The demo passes database credentials from local configuration directly to the
+database service. If the connection fails, the app continues with history unavailable.
 
 The `scripts/run_solala.sh` script is an example deployment script with
 machine-specific paths and an automatic `git pull`; review and adapt it
@@ -107,10 +141,25 @@ before use.
 and battery operation. Confirm device settings and control policies before
 enabling automatic control.
 
+### Setting the fixed limit
+
+The current default for `fixed_limit_pct` is 10 percent and valid values are 0
+through 100. To set the startup value, pass `fixed_limit_pct` to the demo's
+`Settings` constructor and account for saved settings precedence. To change it
+in a running demo, use the writable `status/control/parameter/fixed_limit_pct` register.
+An edit updates the cap while manual Fixed Limit is selected. If an automatic
+policy is holding an earlier Fixed Limit request, its cap stays at the
+percentage carried by that request.
+See [mode and parameter controls](ux-ui-design.md#mode-and-parameter-controls).
+The template's `INVERTER_LIMIT` configures the solar forecast.
+
 ### Using the web interface
 
-On the landing page, the "Power" panel shows a live infographic of power and pricing information.
+Use the Power infographic to open the [price and solar forecasts](ux-ui-design.md#power-and-forecasts).
+Select the [header alarm](ux-ui-design.md#alarm-and-system-health) to open System
+Health. See [alarm behaviour](ux-ui-design.md#alarm-behaviour) for the meaning of
+each alarm state.
 
-Click the infographic "grid" icon to see the forecast of power prices.
-
-Click the infographic "sun" icon to see the forecast of solar power.
+The control runtime design describes the intended
+[startup](control-runtime-design.md#startup-sequence) and
+[shutdown](control-runtime-design.md#shutdown-sequence) sequences.

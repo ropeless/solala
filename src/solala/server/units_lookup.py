@@ -48,10 +48,6 @@ STATUS_UNITS: Mapping[str, str] = dict_merge(
     PARAMETERS_UNITS,  # status JSON includes policy parameters.
 )
 
-# Unit suffixes for control-loop timing and forecast constants.
-CONSTANTS_UNITS: Mapping[str, str] = {
-    'CONTROL_DURATION': Units.SECONDS,
-}
 # Unit suffixes for connection and solar-installation settings.
 CONNECTION_UNITS: Mapping[str, str] = {
     'latitude': Units.DEGREES,

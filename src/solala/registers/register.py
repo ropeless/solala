@@ -1,10 +1,14 @@
+"""
+Define asynchronous register reads, validation, and writes.
+"""
+
 from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Iterable
 from inspect import isawaitable
 from typing import final
 
-from solala.registers.errors import ReadOnlyError, RegisterConstraintError
+from solala.registers.errors import ReadOnlyError, RegisterConstraintError, RegisterTypeError
 from solala.registers.register_constraint import EnumeratedRegisterConstraint, RegisterConstraint
 from solala.registers.types import ALL_REGISTER_TYPES, RegisterType, RegisterValue, check_type, value_okay
 
@@ -74,6 +78,9 @@ class Register(ABC):
 
 class WritableRegister(Register):
 
+    """
+    Validate requested values before passing writes to the underlying register implementation.
+    """
     def __init__(
             self,
             register_type: RegisterType,
@@ -123,11 +130,11 @@ class WritableRegister(Register):
         """
         Check the register type and constraints without performing I/O.
         Raises:
-            TypeError: If the value is not of the expected type.
+            RegisterTypeError: If the value is not of the expected type.
             RegisterConstraintError: If a constraint rejects the value.
         """
         if not value_okay(value, self.reg_type):
-            raise TypeError(f'Expected {self.reg_type}, got {type(value)}')
+            raise RegisterTypeError(value, self.reg_type)
         for constraint in self.constraints:
             if not constraint.accepts(value):
                 raise RegisterConstraintError(value, constraint)

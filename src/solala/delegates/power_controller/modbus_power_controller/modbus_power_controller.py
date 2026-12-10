@@ -1,3 +1,7 @@
+"""
+Implement power status and mode commands for the configured Modbus controller.
+"""
+
 import math
 from cmath import isfinite
 from collections.abc import AsyncIterator, Iterable
@@ -199,6 +203,9 @@ class ModbusPowerController(PowerController):
         return self._registers
 
     async def get_status(self) -> PowerStatus:
+        """
+        Read controller telemetry and combine the configured devices into one power snapshot.
+        """
         state_of_charge = await self._get_for_status(self._ChaState)
         charge_power = await self._get_for_status(self._charge_power)
         discharge_power = await self._get_for_status(self._discharge_power)
@@ -366,7 +373,7 @@ class ModbusPowerController(PowerController):
             # Only inverters receiving the power-limit command are controllable.
             controlled_limits = await self._get_inverter_limit_array()
             controlled_limits = controlled_limits[:len(self._power_controllers)]
-            LOGGER.info(f'controlled inverter limits: {",".join(str(limit) for limit in controlled_limits)}')
+            LOGGER.info(f'controlled inverter limits: {','.join(str(limit) for limit in controlled_limits)}')
             max_power: float = sum(controlled_limits)
             if not isfinite(max_power):
                 raise ValueError('cannot adjust zero-export limit: inverter max power is unavailable')

@@ -14,6 +14,7 @@ EXCEPTIONS = [
     Path(__file__).name,
     'demo_server',  # starts a server
     'demo_dummy_server',  # starts a server
+    'connection_servers',  # starts a server
     'failing_servers',  # starts a server
     'demo_database',  # inserts into the database
     'demo_tapo_kasa',  # not working - reconsider later
@@ -81,7 +82,10 @@ def main() -> int:
         return 0
 
 
-def find_demo_dirs(demos_top_dir_path: Path):
+def find_demo_dirs(demos_top_dir_path: Path) -> list[Path]:
+    """
+    Return the demo root and its immediate directories eligible for the smoke test.
+    """
     return [demos_top_dir_path] + [
         d
         for d in demos_top_dir_path.iterdir()

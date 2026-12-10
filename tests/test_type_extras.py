@@ -1,3 +1,7 @@
+"""
+Verify type checks for values received from external data.
+"""
+
 import unittest
 
 from solala.utils.type_extras import check_bool, check_num, check_str

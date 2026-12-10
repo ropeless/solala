@@ -1,3 +1,7 @@
+"""
+Define the delegate interface for controller telemetry and mode commands.
+"""
+
 from abc import ABC, abstractmethod
 from types import TracebackType
 from typing import Self

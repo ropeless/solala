@@ -56,6 +56,7 @@ Example:
 """
 
 from collections.abc import AsyncGenerator, Iterable
+from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -148,6 +149,18 @@ class RegisterBankAccess(Protocol):
     def catalog(self) -> tuple[CatalogEntry, ...]:
         """
         Return metadata for the current register entries.
+        """
+        ...
+
+    def transaction(self, reference: RegisterReference) -> AbstractAsyncContextManager[None]:
+        """
+        Reserve one delegate connection for a series of managed register operations.
+
+        Start while client writes are admitted. Use only references for that
+        connection and await the operations before leaving the context.
+
+        Retirement cancels queued and active transactions. The connection
+        owner retains issued work until the work releases the connection.
         """
         ...
 

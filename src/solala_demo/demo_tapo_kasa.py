@@ -1,3 +1,7 @@
+"""
+Demonstrate direct Kasa control of a configured Tapo device.
+"""
+
 import asyncio
 from enum import auto, Enum
 

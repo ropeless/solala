@@ -1,3 +1,7 @@
+"""
+Share short-lived results of synchronous and asynchronous operations.
+"""
+
 import asyncio
 from collections.abc import Awaitable, Callable
 from time import monotonic

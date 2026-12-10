@@ -1,3 +1,7 @@
+"""
+Navigate dated views with buttons, date selection, or touch gestures.
+"""
+
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import date, timedelta
 
@@ -281,6 +285,9 @@ class DayNavigator:
         self.today_button.set_visibility(self._day != today)
 
     def _add_swipe_handler(self, element: Element) -> None:
+        """
+        Attach touch handlers that let a horizontal swipe change the selected date.
+        """
         element.on(
             'touchstart',
             self._on_touch_start,
@@ -373,6 +380,9 @@ class DayNavigator:
         self._touch_start_x = e.args
 
     def _on_touch_end(self, e: events.GenericEventArguments) -> None:
+        """
+        Apply a horizontal swipe when it crosses the distance threshold.
+        """
         if self._touch_start_x is None or e.args is None:
             return
 

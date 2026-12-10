@@ -1,3 +1,7 @@
+"""
+Demonstrate network-local status and switching for a Tuya consumer.
+"""
+
 import asyncio
 from pprint import pprint
 from time import monotonic
@@ -71,7 +75,7 @@ async def main() -> None:
     request = consumer._request
     request_count = 0
 
-    def counted_request(switch: bool | None = None) -> JSONDict:
+    def counted_request(switch: bool | None) -> JSONDict:
         nonlocal request_count
         request_count += 1
         return request(switch)

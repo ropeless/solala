@@ -1,3 +1,7 @@
+"""
+Group register objects by name and support bulk reads with per-register errors.
+"""
+
 import re
 from collections.abc import Iterable, Iterator, Mapping
 from types import MappingProxyType

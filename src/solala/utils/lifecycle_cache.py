@@ -1,3 +1,7 @@
+"""
+Manage cached values across refresh, retry, and expiry deadlines.
+"""
+
 import asyncio
 from asyncio import Task
 from collections.abc import Awaitable
@@ -53,12 +57,16 @@ class ObjectReturn[T]:
 
 @dataclass
 class ErrorReturn:
+    """
+    Record a failed refresh and whether the cache should log it.
+    """
+
     message: str
+    log: bool = True
     state: ClassVar[LifecycleState] = LifecycleState.ERROR
 
 
-def valid[T](value: T, *, refresh_at: datetime | None = None,
-             expires_at: datetime | None = None) -> ObjectReturn[T]:
+def valid[T](value: T, *, refresh_at: datetime | None = None, expires_at: datetime | None = None) -> ObjectReturn[T]:
     """
     Support a wrapped function to return a VALID object.
 
@@ -70,8 +78,7 @@ def valid[T](value: T, *, refresh_at: datetime | None = None,
     return ObjectReturn(value, LifecycleState.VALID, refresh_at, expires_at)
 
 
-def interim[T](value: T, *, refresh_at: datetime | None = None,
-               expires_at: datetime | None = None) -> ObjectReturn[T]:
+def interim[T](value: T, *, refresh_at: datetime | None = None, expires_at: datetime | None = None) -> ObjectReturn[T]:
     """
     Support a wrapped function to return an INTERIM object.
 
@@ -83,11 +90,11 @@ def interim[T](value: T, *, refresh_at: datetime | None = None,
     return ObjectReturn(value, LifecycleState.INTERIM, refresh_at, expires_at)
 
 
-def error(message: str) -> ErrorReturn:
+def error(message: str, *, log: bool = True) -> ErrorReturn:
     """
-    Support a wrapped function to return an error condition.
+    Return a cache error and log it unless the caller already reported the failure.
     """
-    return ErrorReturn(message)
+    return ErrorReturn(message, log)
 
 
 type LifecycleReturn[T] = ObjectReturn[T] | ErrorReturn
@@ -329,6 +336,39 @@ class LifecycleCache[T]:
         New callers may refresh while the old task is still finishing.
         Foreground callers awaiting the invalidated task are cancelled.
         """
+        task = self.invalidate_now()
+        if task is not None:
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                if not task.done():
+                    raise
+            except Exception:
+                # _refresh_done() logs unexpected failures from obsolete tasks.
+                pass
+
+    def invalidate_now(self) -> Task[None] | None:
+        """
+        Invalidate the cache and request refresh cancellation without suspension.
+
+        A retired refresh cannot publish because its generation is obsolete.
+
+        Returns:
+            A pending retired refresh for the caller to drain, if present.
+            The cache's completion callback observes its outcome.
+        """
+        task = self.detach_refresh()
+        if task is not None:
+            task.cancel()
+        return task
+
+    def detach_refresh(self) -> Task[None] | None:
+        """
+        Reset the cache without cancelling a refresh already in progress.
+
+        A detached refresh cannot update the cache. Return its task if still
+        running so the caller can wait for it or leave it to its owner.
+        """
         self._generation += 1
         task = self._task
         self._task = None
@@ -339,16 +379,7 @@ class LifecycleCache[T]:
         self._invalid_timestamp = self._timestamp
         self._refresh_timestamp = self._timestamp
 
-        if task is not None and not task.done():
-            task.cancel()
-            try:
-                await asyncio.shield(task)
-            except asyncio.CancelledError:
-                if not task.done():
-                    raise
-            except Exception:
-                # _refresh_done() logs unexpected failures from obsolete tasks.
-                pass
+        return task if task is not None and not task.done() else None
 
     async def __call__(self) -> T:
         """
@@ -468,7 +499,7 @@ class LifecycleCache[T]:
 
         timestamp = monotonic()
         if isinstance(lifecycle_return, ErrorReturn):
-            if self._error_message != '':
+            if lifecycle_return.log and self._error_message != '':
                 self._error_log(self._error_message.format(message=lifecycle_return.message))
             self._timestamp = timestamp
             self._state = LifecycleState.ERROR

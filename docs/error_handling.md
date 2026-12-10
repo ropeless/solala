@@ -1,17 +1,23 @@
 Error Handling and Recovery Policy
 ==================================
 
-Status
-------
+## Scope
+
+The [control runtime design](control-runtime-design.md) defines intended behaviour.
+This guide covers failure handling and describes current command behaviour, UI and
+timing as exercised by the [failure demos](README_failing_demos.md).
+
+### Current status
 
 The control loop isolates handled failures, and `ControlHealth` tracks the
 operational issues that callers report. Lifecycle caches manage refresh
 failures, and the master alarm displays the status derived from health
 reports, heartbeat freshness and browser connectivity.
 
-Each hardware delegate must verify command outcomes and reconcile uncertain
-device state when required by its command contract. The master alarm reflects
-the evidence available to Solala.
+Each hardware delegate must satisfy its documented command guarantee,
+including verification and reconciliation when the contract requires them.
+Log detectable device noncompliance separately from a command that fulfils
+its guarantee. The master alarm reflects the evidence available to Solala.
 
 Purpose and principles
 ----------------------
@@ -52,6 +58,12 @@ Cancellation must propagate, and background tasks and connections must be
 cleaned up reliably. Unexpected exceptions should be logged with enough
 context to diagnose them, whether the control loop continues or not.
 
+In the intended shutdown sequence, ordinary delegate and database requests
+end at the configuration cut-off. A queued command withdrawn before dispatch
+has no hardware outcome. A command already dispatched may have taken effect.
+Resource owners retain work only as needed to release resources after the
+cut-off. See the [shutdown sequence](control-runtime-design.md#shutdown-sequence).
+
 Control consistency and safety
 ------------------------------
 
@@ -70,50 +82,49 @@ Control decisions must not use invalid, expired or fabricated inputs as
 though they were current measurements. Cached data may support reporting
 when clearly marked as stale, but its use for control must satisfy the
 specific safety requirements of the policy. In particular, zero-export
-control requires trustworthy measurements and confirmation of the relevant
-inverter commands. A communication failure or register reversion timer is
-not proof that zero-export remains enforced.
+control requires trustworthy measurements. Apply the verification requirements
+of the delegate's command contract. Actual export remains a property of the
+equipment and its operating conditions.
 
 When a requested action cannot be completed safely, Solala should retain
 the user's intent where appropriate, report the failure, and continue other
 safe operations. It must not claim that the physical system has reached the
 requested state.
 
-One-shot commands and keep-alive commands
------------------------------------------
+## One-shot commands and keep-alive commands
 
-Battery mode commands and inverter ENABLE are **one-shot commands**: the
-control loop issues them when a new mode is requested, rather than on every
-iteration. If a one-shot command raises an exception, its outcome is uncertain.
-The control loop reports the affected mode as **UNKNOWN**, preserves its
-selected policy, and records a **WARNING** health issue for that command.
-The Status page therefore reports UNKNOWN, and the Power page does not
-highlight the failed mode as though it had succeeded. UNKNOWN describes the
-command outcome; it is not a measurement of the physical device state.
+The control runtime design defines the intended
+[command rules](control-runtime-design.md#current-modes-and-semantics) and
+[register write rules](control-runtime-design.md#registers).
 
-The control loop remembers the failed attempt separately from the reported
-mode so that publishing UNKNOWN does **not** automatically retry the failed
-one-shot command. `ControlSettings` retains the user request and only reports
-a failure for the battery or inverter request revision the loop attempted.
-A user can explicitly select a mode again, including the
-same mode that failed. Each failed explicit attempt increases the issue's
-occurrence count. A subsequent successful mode command updates the reported
-mode and clears that command's WARNING. An automatic policy remains selected
-through a failure; its next genuinely changed mode request may likewise
-trigger a new command, but an unchanged failed request is not retried merely
-because another loop iteration runs.
+### Current command handling
+
+The current implementation uses the retry and reporting rules in this subsection.
+
+Battery mode commands and inverter ENABLE are **one-shot commands**. A command
+is due when the requested mode is known and differs from the believed mode.
+If a command fails, the control loop records a **WARNING**, sets the believed
+mode to **UNKNOWN**, and retains the requested mode and selected policy.
+Physical device state is measured separately. See [mode and parameter controls](ux-ui-design.md#mode-and-parameter-controls)
+for how the operator sees these outcomes.
+
+On the next control step, the control loop evaluates the policy again. If the
+requested mode is still the same and the believed mode is UNKNOWN, the command
+is due again. Each failure increases the issue's occurrence count. A successful
+command sets the believed mode to the requested mode and clears its warning.
+`ControlSettings` reports an outcome only for the request revision the step
+attempted.
 
 Inverter DISABLE, FIXED_LIMIT and ZERO_EXPORT require **keep-alive commands**
-reissued on each control-loop iteration. The reported mode remains the
-requested mode even when a keep-alive fails, so the loop continues attempting
-the restriction. FIXED_LIMIT also retains the requested percentage and includes
-it in the failure diagnostic. The command health issue remains at
+reissued on each control-loop iteration. A failed command leaves the request
+in effect, so the loop continues attempting the restriction. Status and
+Registers show the believed mode as UNKNOWN until a command succeeds.
+FIXED_LIMIT retains the requested percentage and includes it in the failure
+diagnostic. The command health issue remains at
 WARNING while those attempts fail, and its occurrence count increases with
-each failure. A successful keep-alive clears that issue. The displayed mode
-in this case represents the **requested restriction**, not proof that the
-inverter is obeying it; the WARNING communicates the uncertainty.
+each failure. A successful keep-alive clears that issue.
 
-This also applies when the previous selection is **MANUAL + UNKNOWN** after a
+This also applies when a manual policy reports **UNKNOWN** after a
 failed ENABLE command. An explicit manual keep-alive selection supersedes the
 earlier one-shot request. If the first keep-alive attempt fails, Solala retains
 the new mode and its parameters, reports the uncertain outcome, and attempts
@@ -135,6 +146,10 @@ Callers use the return value from `report_failure()` to suppress unchanged
 error messages where appropriate. The log remains the detailed diagnostic
 record, including traceback context for unexpected exceptions.
 
+In the intended runtime, a delegate manager reports a timeout once per
+request, even when callers share it. A later timely success for the same
+operation and connection generation clears the timeout issue.
+
 System health and master alarm
 ------------------------------
 
@@ -147,46 +162,21 @@ failures and recovery, and provides immutable snapshots. Diagnostic log
 messages and tracebacks are supplied separately from the displayed message.
 Health updates and snapshot reads are synchronous on the control event loop.
 
-The persistent master alarm implements **five displayed conditions**. Each has two distinct
-interpretations: **user understanding** describes the potential operational
-impact in plain language; **system understanding** specifies the evidence
-used to select the state. The user interpretation is not a claim that the
-suspected hardware condition has been confirmed.
+The master alarm uses the browser connection, the control-step completion
+heartbeat and active health severity. The server reports a stalled state when
+the next expected completion is overdue by more than
+`Constants.OVERDUE_THRESHOLD`. Otherwise it reports the highest active severity
+or a healthy state if there are no active issues. The server sends updates every
+two seconds. The browser checks response freshness every second and uses a
+6.5-second watchdog measured from the last received update.
 
-| Display | User understanding | System understanding | Diagnostic guidance |
-| --- | --- | --- | --- |
-| **LIVE** | Hardware control and reporting appear to be working correctly. | Server reachable, control-loop heartbeat current, no active health issues. | No action required. |
-| **CAUTION** | Hardware control is believed to be working, but some reporting or other noncritical functionality is impaired. | Server reachable, heartbeat current, highest active ControlHealth severity is CAUTION. | Inspect the alarm details. |
-| **WARNING** | Suspected partial loss of hardware control, or uncertainty about safe control. | Server reachable, heartbeat current, highest active ControlHealth severity is WARNING. | Inspect the alarm details and log. |
-| **STALLED** | Suspected total loss of hardware control. | Server reachable, but the control loop does not appear to be running correctly: its completion heartbeat is overdue, possibly because the crucial control-step method is not getting processor time or is waiting indefinitely. | Check the Solala log; the server remains reachable. |
-| **DISCONNECTED** | The current condition of the system is unknown. | Browser cannot obtain a fresh response from the server, including while awaiting the first response after reconnection. | Check the network connection; displayed log data may be stale. |
-
-The distinction is particularly important for **STALLED**: its user meaning
-expresses the potential consequence, while its system meaning describes
-what can actually be detected. An overdue heartbeat does not prove that
-hardware control has stopped; a long-running step or scheduling delay can
-also cause it. **DISCONNECTED** means the browser cannot verify the server's
-current state. The browser must not infer STALLED merely because a server
-response is late.
-
-The master alarm selects its state using these precedence rules:
-
-1. The browser displays DISCONNECTED when its socket disconnects or its
-   response watchdog expires (6.5 seconds since the last received update).
-2. The server reports STALLED when the control-loop heartbeat exceeds
-   `Constants.OVERDUE_THRESHOLD`, regardless of active health issues.
-3. Otherwise, the server reports LIVE, CAUTION or WARNING according to the
-   highest active severity in `ControlHealth`.
-
-A restored socket connection first displays DISCONNECTED. The browser accepts
-an operational state only after a subsequent server update. The server sends
-updates every two seconds; the browser watchdog checks freshness every second.
-The browser does not infer STALLED from network silence.
+See [alarm behaviour](ux-ui-design.md#alarm-behaviour) for display precedence,
+reconnection behaviour and operator guidance.
 
 Control-loop heartbeat and timing
 ---------------------------------
 
-The control-loop heartbeat records completion of a **control-step attempt**,
+The current control-loop heartbeat records completion of a **control-step attempt**,
 not the start of the attempt and not proof of successful hardware control.
 Update it after a control step finishes, including when an operational failure
 has been caught and reported through ControlHealth. Do not update it for an
@@ -213,26 +203,16 @@ LOOP_TIME + OVERDUE_THRESHOLD < CONTROL_DURATION
 ```
 
 The overdue calculation accounts for the normal loop interval and the
-completion-based heartbeat. Once STALLED is reported, the server retains it
+completion-based heartbeat. A long-running step or scheduling delay can make
+the heartbeat overdue while hardware control continues. Once STALLED is
+reported, the server retains it
 while the heartbeat remains overdue, until the control loop catches up.
-Browser-side DISCONNECTED takes precedence over any server-reported state.
 
-User interface
---------------
-
-The master alarm remains visible in the page header across tabs. It uses a
-coloured light and text label without repeated pop-ups, sounds or notifications.
-
-Selecting the alarm opens the **System Health** dialogue. It displays the
-server-confirmed status and active issues in severity order, with descriptions,
-first and latest occurrence times, and counts. While open, the dialogue updates
-when the health snapshot changes. It provides **Go to Log** and **Close**
-controls. STALLED includes guidance to inspect the log. During a browser
-disconnection, the header shows DISCONNECTED; an open dialogue may retain stale
-server-confirmed details because updates have stopped.
-
-Recovered issues disappear from the active issue list automatically. No
-acknowledgement mechanism is implemented; historical details remain in the log.
+In the intended runtime, the completion heartbeat can be current while the controller
+slot is vacant or while the GUI is holding operator changes until the startup checkpoint.
+See [planned presentation](ux-ui-design.md#planned-presentation) for the display design.
+[Startup](control-runtime-design.md#startup-sequence)
+[Shutdown](control-runtime-design.md#shutdown-sequence)
 
 Implementation responsibilities
 -------------------------------
@@ -259,9 +239,14 @@ an unexpired cached forecast may remain available, and cache failures are
 logged separately. The master alarm is not an exhaustive inventory of every
 transient service error.
 
+Solala logs errors reported during a settings save and leaves the applied
+configuration in effect. The writer makes no readback check or retry of
+that snapshot.
+A failed save does not create a system health issue or affect the master alarm.
+[Configuration updates](control-runtime-design.md#settings-and-configurations)
+[Shutdown cut-off](control-runtime-design.md#shutdown-sequence)
+
 **Hardware safety boundary:** Severity assignments, retry schedules and
-command reconciliation depend on each operation and delegate. LIVE means
-no active issues are currently reported; it is not independent verification
-that every physical device is in its requested state. The safety requirements
+command reconciliation depend on each operation and delegate. The safety requirements
 above continue to apply to hardware integrations.
 

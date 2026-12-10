@@ -1,3 +1,7 @@
+"""
+Describe a price interval and its buy and feed-in values.
+"""
+
 from dataclasses import dataclass
 from datetime import datetime
 

@@ -1,3 +1,7 @@
+"""
+Verify constraints and validation for Modbus register writes.
+"""
+
 import asyncio
 import unittest
 from unittest.mock import AsyncMock, Mock, call

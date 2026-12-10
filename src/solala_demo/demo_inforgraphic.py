@@ -1,3 +1,7 @@
+"""
+Demonstrate rendering the Solala power flow infographic.
+"""
+
 from pathlib import Path
 
 from solala.utils.local_config_help import config
@@ -5,6 +9,9 @@ from solala.server.infographic import Infographic
 
 
 def main() -> None:
+    """
+    Render the sample power and pricing values as an infographic.
+    """
     infographic = Infographic()
     infographic.make(
         state_of_charge=50,

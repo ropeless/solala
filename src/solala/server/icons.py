@@ -1,3 +1,7 @@
+"""
+Map supported weather and analytics values to GUI icons.
+"""
+
 from solala.delegates.solar_forecaster.weather_code import WeatherCode
 
 

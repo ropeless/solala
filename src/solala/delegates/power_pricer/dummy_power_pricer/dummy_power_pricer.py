@@ -1,9 +1,13 @@
+"""
+Generate simulated current and forecast prices for demos and tests.
+"""
+
 import random
 from datetime import datetime, timedelta, date, time
 from enum import auto
 
 from solala.constants import GUI_TIME_FORMAT
-from solala.delegates.power_pricer.power_pricer import PowerPricer, Price
+from solala.delegates.power_pricer.power_pricer import PossibleDemandWindow, PowerPricer, Price
 from solala.utils.time_extras import ensure_date, local_time_zone
 from solala.utils.json_extras import JSONDict
 from solala.utils.dummy_failure import (
@@ -86,6 +90,9 @@ class DummyPowerPricer(PowerPricer):
         self.demand_window: tuple[time, time] | None = demand_window
 
     def get_connection_info(self) -> JSONDict:
+        """
+        Describe the simulated pricing options and optional demand window.
+        """
         maybe_inject_failure(FailureLocation.get_connection_info, self.failure)
         demand_window = (
             None if self.demand_window is None else
@@ -150,7 +157,7 @@ class DummyPowerPricer(PowerPricer):
         )
         end_time: datetime = start_time + _FIVE_MINUTES
         is_demand_window: bool = self._is_demand_window(start_time, end_time)
-        buy_price = self._get_buy_price()
+        buy_price = self._get_buy_price(None)
         feed_in_price = self._get_feed_in_price(buy_price)
         renewables = 100 * random.random()
         self.prices.append(
@@ -209,7 +216,7 @@ class DummyPowerPricer(PowerPricer):
         to_time = datetime.combine(day, self.demand_window[1])
         return start < to_time and from_time < end
 
-    async def get_demand_window(self, day: date) -> tuple[datetime, datetime] | None:
+    async def get_demand_window(self, day: date) -> PossibleDemandWindow:
         await async_maybe_inject_failure(FailureLocation.get_demand_window, self.failure)
         if self.demand_window is None:
             return None
@@ -224,7 +231,7 @@ class DummyPowerPricer(PowerPricer):
         # nothing to do
         pass
 
-    def _get_buy_price(self, prev_buy_price: float | None = None) -> float:
+    def _get_buy_price(self, prev_buy_price: float | None) -> float:
         """
         Generate a simulated purchase price.
 

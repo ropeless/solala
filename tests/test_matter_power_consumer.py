@@ -1,3 +1,7 @@
+"""
+Verify Matter measurements, cached state, switching, and register discovery.
+"""
+
 import asyncio
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
@@ -210,7 +214,7 @@ class MatterPowerConsumerTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(restored.consumers, consumers)
 
         with patch('solala.control.control_loop.MatterPowerConsumer') as factory:
-            control_loop._connect_matter(config)
+            await control_loop._prepare_matter(config)
         self.assertEqual(factory.call_args.kwargs['host'], 'localhost')
         self.assertEqual(factory.call_args.kwargs['token'], 'test')
         self.assertEqual(factory.call_args.kwargs['node_id'], 1)

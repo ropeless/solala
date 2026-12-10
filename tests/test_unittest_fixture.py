@@ -17,9 +17,7 @@ class TemporaryFixtureDirectoryTests(TestCase):
     """
 
     def test_creates_unique_directories_and_removes_their_contents(self) -> None:
-        """
-        Keep simultaneous fixtures outside the checkout and remove them on exit.
-        """
+        # Keep simultaneous fixtures outside the checkout and remove them on exit.
         checkout = Path(__file__).resolve().parents[1]
         with (
             patch('tests.unittest_fixture.tempfile.gettempdir', side_effect=AssertionError('Unexpected temp probe')),
@@ -35,9 +33,7 @@ class TemporaryFixtureDirectoryTests(TestCase):
         self.assertFalse(second.exists())
 
     def test_rejects_temporary_parent_inside_checkout(self) -> None:
-        """
-        Reject a temporary parent inside the checkout before creating a fixture.
-        """
+        # Reject a temporary parent inside the checkout before creating a fixture.
         with (
             patch.dict(os.environ, {'TMPDIR': str(Path(__file__).resolve().parent)}),
             patch('tests.unittest_fixture.tempfile.gettempdir', side_effect=AssertionError('Unexpected temp probe')),
@@ -55,9 +51,7 @@ class NestedArrayComparisonTests(Fixture):
     """
 
     def test_rejects_extra_nested_elements(self) -> None:
-        """
-        Reject an extra nested element on either side of the comparison.
-        """
+        # Reject an extra nested element on either side of the comparison.
         for compare in (self.assertArrayEqual, self.assertArrayAlmostEqual):
             for got, expected in (([[1]], [[1, 2]]), ([[1, 2]], [[1]])):
                 with self.subTest(assertion=compare.__name__, got=got, expected=expected):
@@ -71,9 +65,7 @@ class DictionaryComparisonTests(Fixture):
     """
 
     def test_rejects_different_keys_at_equal_length(self) -> None:
-        """
-        Raise AssertionError when equal-length dictionaries have different keys.
-        """
+        # Raise AssertionError when equal-length dictionaries have different keys.
         got = {'shared': 1.0, 'actual_only': 2.0}
         expected = {'shared': 1.0, 'expected_only': 2.0}
 
@@ -87,9 +79,7 @@ class SuiteLoadingTests(Fixture):
     """
 
     def test_loads_module_relative_to_package(self) -> None:
-        """
-        Use the qualified module when discovering standard test cases.
-        """
+        # Use the qualified module when discovering standard test cases.
         suite = make_suit(['test_unittest_fixture'], package='tests')
         self.assertIn(
             'test_loads_module_relative_to_package',
@@ -97,9 +87,7 @@ class SuiteLoadingTests(Fixture):
         )
 
     def test_propagates_errors_from_custom_suite(self) -> None:
-        """
-        Surface errors raised by a custom suite factory.
-        """
+        # Surface errors raised by a custom suite factory.
         for error_type in (ImportError, AttributeError):
             with self.subTest(error=error_type.__name__):
                 module = SimpleNamespace(suite=Mock(side_effect=error_type('broken suite')))

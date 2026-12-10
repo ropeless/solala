@@ -1,3 +1,7 @@
+"""
+Demonstrate a recurring controller command failure in the GUI.
+"""
+
 from solala.delegates.power_controller.dummy_power_controller.dummy_power_controller import (
     FailureLocation,
 )

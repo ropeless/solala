@@ -1,3 +1,7 @@
+"""
+Verify delivery of server log records to the GUI.
+"""
+
 import logging
 import unittest
 from contextlib import redirect_stderr
@@ -16,9 +20,7 @@ from solala.server.server_log import _GuiLogHandler
 class GuiLogHandlerTestCase(unittest.TestCase):
 
     def test_deleted_console_does_not_block_live_console_or_history(self) -> None:
-        """
-        Deliver a record to a live console and replay it after an earlier console dies.
-        """
+        # Deliver a record to a live console and replay it after an earlier console dies.
         handler = _GuiLogHandler()
         self.addCleanup(lambda: LOGGER.removeHandler(handler))
         closed_client = Client(ui.page('/'))
@@ -49,9 +51,7 @@ class GuiLogHandlerTestCase(unittest.TestCase):
                 self.assertEqual([line.text for line in lines], [handler.format(record)])
 
     def test_render_error_does_not_block_other_console(self) -> None:
-        """
-        Report a render failure while delivering the record to other consoles.
-        """
+        # Report a render failure while delivering the record to other consoles.
         handler = _GuiLogHandler()
         self.addCleanup(lambda: LOGGER.removeHandler(handler))
         client = Client(ui.page('/'))

@@ -1,3 +1,7 @@
+"""
+Expose cached consumer status fields through read-only registers.
+"""
+
 from solala.control.power_consumer_manager import PowerConsumerManager
 from solala.delegates.power_consumer.consumer_status import ConsumerStatus
 from solala.registers.errors import RegisterValueUnavailable

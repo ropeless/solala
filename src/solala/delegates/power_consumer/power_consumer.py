@@ -1,3 +1,7 @@
+"""
+Define the consumer interface and its shared switch-register adapters.
+"""
+
 from abc import ABC, abstractmethod
 from types import TracebackType
 from typing import Self, final

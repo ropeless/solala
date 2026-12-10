@@ -1,3 +1,7 @@
+"""
+Demonstrate discovery and telemetry reads on a configured Modbus controller.
+"""
+
 import asyncio
 from contextlib import AsyncExitStack
 
@@ -9,6 +13,9 @@ from solala.delegates.power_controller.modbus_power_controller.modbus_register_a
 
 
 async def main() -> None:
+    """
+    Open the configured Modbus devices and display their available data.
+    """
     master = ModbusConnection(AsyncModbusTcpClient(config.MASTER_INVERTER_ADDR))
     slave = ModbusConnection(AsyncModbusTcpClient(config.SLAVE_INVERTER_ADDR))
 

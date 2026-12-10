@@ -1,3 +1,7 @@
+"""
+Store GUI preferences and manage their persistence.
+"""
+
 import asyncio
 import json
 from dataclasses import dataclass, field

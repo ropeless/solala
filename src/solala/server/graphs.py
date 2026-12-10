@@ -1,3 +1,7 @@
+"""
+Build chart series and options for the power, price, energy, and charge views.
+"""
+
 from abc import abstractmethod, ABC
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
@@ -7,6 +11,7 @@ import numpy as np
 from nicegui import ui, events
 
 from solala.constants import Units, GUI_TIME_FORMAT
+from solala.delegates.power_pricer.power_pricer import PossibleDemandWindow
 from solala.server.css_colours import Colours, rgba
 from solala.server.graph_interpolator import GraphingInterpolator
 from solala.utils.json_extras import JSONDict, JSONValue
@@ -27,7 +32,7 @@ class SeriesData:
         demand_window: Optional interval to highlight on the chart.
     """
     data: Sequence[list[float | int]]
-    demand_window: tuple[datetime, datetime] | None = None
+    demand_window: PossibleDemandWindow = None
 
 
 class SolalaChart(ABC):
@@ -146,6 +151,9 @@ class EnergyChart(SolalaChart):
             selected_series: dict[str, bool] | None = None,
             on_legend_change: Callable[[str, dict[str, bool]], Awaitable[None]] | None = None,
     ) -> None:
+        """
+        Configure the measured and forecast energy series on the daily chart.
+        """
         super().__init__(
             'Energy',
             Units.KILOWATT_HOURS,
@@ -179,8 +187,15 @@ class PowerChart(SolalaChart):
     Display instantaneous solar, grid, battery, and house power.
     """
 
-    def __init__(self, colours: Colours, selected_series: dict[str, bool] | None = None,
-                 on_legend_change: Callable[[str, dict[str, bool]], Awaitable[None]] | None = None) -> None:
+    def __init__(
+            self,
+            colours: Colours,
+            selected_series: dict[str, bool] | None = None,
+            on_legend_change: Callable[[str, dict[str, bool]], Awaitable[None]] | None = None,
+    ) -> None:
+        """
+        Configure the measured and forecast power series on the daily chart.
+        """
         super().__init__(
             'Power',
             Units.KILOWATTS,
@@ -229,17 +244,18 @@ class PriceChart(SolalaChart):
         )
 
     def _get_series_data(self, data: GraphingInterpolator) -> SeriesData:
+        """
+        Assemble measured and forecast tariff series with the demand interval.
+        """
         buy_price = data.buy_price
         feed_in_price = data.feed_in_price
         forecast_buy_price = data.forecast_buy_price
         forecast_feed_in_price = data.forecast_feed_in_price
 
-        # Ensure forecast does not overlap with actual data
-        for i in range(len(buy_price)):
-            if np.isfinite(buy_price[i]):
-                forecast_buy_price[i] = np.nan
-            if np.isfinite(feed_in_price[i]):
-                forecast_feed_in_price[i] = np.nan
+        for actual_prices, forecast_prices in ((buy_price, forecast_buy_price), (feed_in_price, forecast_feed_in_price)):
+            for index in range(min(len(actual_prices), len(forecast_prices))):
+                if np.isfinite(actual_prices[index]):
+                    forecast_prices[index] = np.nan
 
         return SeriesData(
             data=(
@@ -274,7 +290,7 @@ class ChargeChart(SolalaChart):
 # ====================================================================
 
 
-def _demand_window(start: datetime, end: datetime, colour: str, title: str = 'demand') -> JSONDict:
+def _demand_window(start: datetime, end: datetime, colour: str) -> JSONDict:
     """
     Build an ECharts mark-area definition for a demand-window interval.
     """
@@ -292,7 +308,7 @@ def _demand_window(start: datetime, end: datetime, colour: str, title: str = 'de
             'position': 'insideTop',
             'color': colour,
             'fontSize': 12,
-            'formatter': title,
+            'formatter': 'demand',
         },
         'data': [
             [
@@ -311,6 +327,9 @@ def _create_series(
 ) -> JSONDict:
     """
     Create an EChart line series with optional area fill.
+
+    The standard measured series uses a solid line and a faint area fill.
+    Supply an alpha of zero to display the line alone.
     """
     options: dict[str, JSONValue] = {
         'name': name,
@@ -371,7 +390,7 @@ def _grid(legend_space: bool) -> JSONDict:
     }
 
 
-def _legend(selected_series: dict[str, bool] | None = None) -> dict[str, JSONValue]:
+def _legend(selected_series: dict[str, bool] | None) -> dict[str, JSONValue]:
     """
     Configure a horizontal chart legend.
     """

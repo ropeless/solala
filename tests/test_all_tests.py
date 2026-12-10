@@ -15,9 +15,7 @@ class TestModuleDiscovery(TestCase):
     """
 
     def test_discovers_python_test_modules_only(self) -> None:
-        """
-        Include nested Python tests and ignore similarly named data files.
-        """
+        # Include nested Python tests and ignore similarly named data files.
         root = self.enterContext(temporary_fixture_directory())
         nested = root / 'nested'
         nested.mkdir()
@@ -32,6 +30,6 @@ class TestModuleDiscovery(TestCase):
 
         with patch.dict(vars(all_tests), {'__file__': str(root / 'all_tests.py')}):
             self.assertCountEqual(
-                all_tests.test_modules(),
+                all_tests.find_test_modules(),
                 [f'{root.name}.test_example', f'{root.name}.nested.test_nested'],
             )

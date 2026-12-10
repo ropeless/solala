@@ -1,3 +1,7 @@
+"""
+Demonstrate the GUI alarm for a stalled control loop.
+"""
+
 from solala.delegates.power_controller.dummy_power_controller.dummy_power_controller import (
     FailureLocation,
 )

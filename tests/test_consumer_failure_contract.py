@@ -1,3 +1,7 @@
+"""
+Verify how consumer delegate failures reach their callers.
+"""
+
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -14,15 +18,19 @@ class ConsumerFailureContractTestCase(unittest.IsolatedAsyncioTestCase):
     Verify consumer communication failures, retry behavior, and optional energy handling.
     """
 
-    def _tesla_consumer(self) -> TeslaWallConnector:
-        # These tests supply fake HTTP responses, so skip HTTPX's TLS setup.
-        with patch('httpx.AsyncClient', autospec=True):
-            consumer = TeslaWallConnector('example.invalid')
+    async def _tesla_consumer(self) -> tuple[TeslaWallConnector, AsyncMock]:
+        client = AsyncMock(spec=httpx.AsyncClient)
+        consumer = TeslaWallConnector('example.invalid')
         self.addAsyncCleanup(consumer.close)
-        return consumer
+        with (
+            patch('httpx.create_ssl_context', return_value=object()),
+            patch('httpx.AsyncClient', return_value=client),
+        ):
+            await consumer.prepare()
+        return consumer, client
 
     async def test_tesla_http_failure_propagates_and_retries(self) -> None:
-        consumer = self._tesla_consumer()
+        consumer, client = await self._tesla_consumer()
         failure = httpx.ConnectError('device unreachable')
         vitals = {
             'grid_v': 240.0,
@@ -35,7 +43,7 @@ class ConsumerFailureContractTestCase(unittest.IsolatedAsyncioTestCase):
         response.json.return_value = vitals
         lifetime = Mock()
         lifetime.json.return_value = {'energy_wh': 1200}
-        consumer._client.get = AsyncMock(side_effect=[failure, response, lifetime])
+        client.get.side_effect = [failure, response, lifetime]
         with self.assertRaises(httpx.ConnectError):
             await consumer.get_status()
         status = await consumer.get_status()
@@ -43,16 +51,16 @@ class ConsumerFailureContractTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(status.current, 2.0)
         self.assertTrue(status.on)
         self.assertEqual(status.accumulated_energy, 1200)
-        self.assertEqual(consumer._client.get.await_count, 3)
+        self.assertEqual(client.get.await_count, 3)
 
     async def test_tesla_failed_discovery_does_not_cache_bank(self) -> None:
-        consumer = self._tesla_consumer()
+        consumer, client = await self._tesla_consumer()
         failure = httpx.ConnectError('device unreachable')
         response = Mock()
         response.json.return_value = {'voltageA_v': 240.0}
         lifetime = Mock()
         lifetime.json.return_value = {'energy_wh': 1200}
-        consumer._client.get = AsyncMock(side_effect=[failure, response, lifetime])
+        client.get.side_effect = [failure, response, lifetime]
         with self.assertRaises(httpx.ConnectError):
             await consumer.get_registers()
         self.assertIsNone(consumer._register_bank)
@@ -158,12 +166,12 @@ class ConsumerFailureContractTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertIs(await consumer.get_registers(), bank)
 
     async def test_register_bank_captures_read_error_without_hiding_it(self) -> None:
-        consumer = self._tesla_consumer()
+        consumer, client = await self._tesla_consumer()
         response = Mock()
         response.json.return_value = {'voltageA_v': 240.0}
         lifetime = Mock()
         lifetime.json.return_value = {'energy_wh': 1200}
-        consumer._client.get = AsyncMock(side_effect=[response, lifetime])
+        client.get.side_effect = [response, lifetime]
         bank = await consumer.get_registers()
         consumer._vitals_cache = AsyncMock(side_effect=httpx.ConnectError('device unreachable'))
         values = await bank.get_register_values()

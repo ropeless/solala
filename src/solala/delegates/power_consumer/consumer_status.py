@@ -1,3 +1,7 @@
+"""
+Define the switch and electrical measurements reported by a power consumer.
+"""
+
 from dataclasses import dataclass
 
 from solala.utils.json_extras import JSONDict, to_json

@@ -1,3 +1,7 @@
+"""
+Verify when configured delegate failures are injected.
+"""
+
 import unittest
 from datetime import date
 from unittest.mock import AsyncMock, patch
@@ -15,7 +19,8 @@ class DummyFailureInjectorTestCase(unittest.IsolatedAsyncioTestCase):
     Verify dummy solar fault injection and settings validation.
     """
 
-    async def test_no_configured_failure(self) -> None:
+    @staticmethod
+    async def test_no_configured_failure() -> None:
         await DummySolarForecaster(9000, 8000).get_forecast(date.today())
 
     async def test_probability_one_always_fails(self) -> None:
@@ -84,7 +89,9 @@ class DummyFailureInjectorTestCase(unittest.IsolatedAsyncioTestCase):
             ),
         )
         restored = DummySolarForecasterConnection.model_validate_json(settings.model_dump_json())
-        self.assertEqual(restored.failure.max_injections, 3)
+        failure = restored.failure
+        assert failure is not None
+        self.assertEqual(failure.max_injections, 3)
 
     async def test_invalid_max_injections_is_rejected(self) -> None:
         with self.assertRaises(ValidationError):
@@ -94,7 +101,8 @@ class DummyFailureInjectorTestCase(unittest.IsolatedAsyncioTestCase):
                 max_injections=0,
             )
 
-    async def test_sleep_without_exception(self) -> None:
+    @staticmethod
+    async def test_sleep_without_exception() -> None:
         forecaster = DummySolarForecaster(
             9000, 8000,
             failure=DummyForecasterFailure(
@@ -134,9 +142,11 @@ class DummyFailureInjectorTestCase(unittest.IsolatedAsyncioTestCase):
             ),
         )
         restored = DummySolarForecasterConnection.model_validate_json(settings.model_dump_json())
-        self.assertEqual(restored.failure.probability, 0.5)
-        self.assertEqual(restored.failure.location, FailureLocation.get_forecast)
-        self.assertIs(type(restored.failure.exception), ConnectionError)
+        failure = restored.failure
+        assert failure is not None
+        self.assertEqual(failure.probability, 0.5)
+        self.assertEqual(failure.location, FailureLocation.get_forecast)
+        self.assertIs(type(failure.exception), ConnectionError)
 
     async def test_invalid_configuration(self) -> None:
         for probability in (0.0, 1.5):
@@ -148,7 +158,7 @@ class DummyFailureInjectorTestCase(unittest.IsolatedAsyncioTestCase):
                         exception=RuntimeError('simulated'),
                     )
         with self.assertRaises(ValidationError):
-            DummyForecasterFailure(location='UNKNOWN', exception=RuntimeError('simulated'))
+            DummyForecasterFailure.model_validate({'location': 'UNKNOWN', 'exception': RuntimeError('simulated')})
         with self.assertRaises(ValidationError):
             DummyForecasterFailure(location=FailureLocation.get_forecast)
 

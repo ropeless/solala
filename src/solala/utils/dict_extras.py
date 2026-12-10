@@ -1,3 +1,7 @@
+"""
+Merge dictionary values, including nested mappings.
+"""
+
 from collections.abc import Mapping
 
 

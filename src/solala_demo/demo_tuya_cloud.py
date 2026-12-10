@@ -1,3 +1,7 @@
+"""
+Demonstrate the Tuya cloud consumer and its underlying API.
+"""
+
 import asyncio
 from pprint import pprint
 
@@ -8,7 +12,7 @@ from solala.utils.local_config_help import config
 from solala.delegates.power_consumer.tuya_cloud_power_consumer.tuya_cloud_power_consumer import TuyaCloudPowerConsumer
 
 
-API_ENDPOINT = "https://openapi.tuyaeu.com"
+API_ENDPOINT = 'https://openapi.tuyaeu.com'
 
 
 def check_cloud_api() -> None:
@@ -22,7 +26,7 @@ def check_cloud_api() -> None:
     )
 
     response = api.connect()
-    print("Connection response:")
+    print('Connection response:')
     pprint(response)
 
     # Retrieve device status
@@ -30,7 +34,7 @@ def check_cloud_api() -> None:
         f"/v1.0/iot-03/devices/{device_id}/status"
     )
 
-    print("\nDevice status:")
+    print('\nDevice status:')
     pprint(response)
 
     # Retrieve supported device functions
@@ -38,12 +42,15 @@ def check_cloud_api() -> None:
         f"/v1.0/iot-03/devices/{device_id}/functions"
     )
 
-    print("\nDevice functions:")
+    print('\nDevice functions:')
     pprint(response)
 
 
 async def main() -> None:
 
+    """
+    Exercise the configured Tuya cloud device.
+    """
     if 'POWER_POINT_ACCESS_ID' not in config:
         print('POWER_POINT_ACCESS_ID not set')
         return

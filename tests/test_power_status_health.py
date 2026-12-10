@@ -1,3 +1,7 @@
+"""
+Exercise controller status failures and recovery reporting.
+"""
+
 import unittest
 from dataclasses import replace
 from unittest.mock import AsyncMock, patch
@@ -14,7 +18,7 @@ class PowerStatusHealthTestCase(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.state = control_loop._ControlState()
         self.controller = AsyncMock()
-        self.state.connections.controller = self.controller
+        self.state.connections.controller_slot.set_occupant(self.state.manage_controller(self.controller, None))
         self.state_patch = patch.object(control_loop, '_CONTROL_STATE', self.state)
         self.state_patch.start()
         self.addCleanup(self.state_patch.stop)
@@ -46,7 +50,8 @@ class PowerStatusHealthTestCase(unittest.IsolatedAsyncioTestCase):
         self.state.cache.last_power = measured
         self.state.cache.last_power_valid = True
         with patch.object(control_loop, 'log_error'):
-            await self.state.reset_controller(None, None)
+            async with self.state.connections.lock, self.state.control.lock, self.state.cache.lock:
+                self.state.set_controller_slot(None, None)
             self.assertEqual(await control_loop.get_power_status(), control_loop._NO_POWER)
         self.assertFalse(self.state.cache.last_power_valid)
         self.assertEqual(self.state.health.get_issues()[0].key, 'power_status')

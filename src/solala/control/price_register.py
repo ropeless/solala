@@ -1,3 +1,7 @@
+"""
+Expose current tariff values through read-only registers.
+"""
+
 from collections.abc import Awaitable, Callable
 
 from solala.delegates.power_pricer.price import Price
@@ -21,4 +25,10 @@ class PriceRegister(Register):
         super().__init__(register_type)
 
     async def get(self) -> RegisterValue:
-        return getattr(await self._get_price_now(), self._field_name)
+        return self.value_from_price(await self._get_price_now())
+
+    def value_from_price(self, price: Price) -> RegisterValue:
+        """
+        Read this register's field from a shared current-price observation.
+        """
+        return getattr(price, self._field_name)

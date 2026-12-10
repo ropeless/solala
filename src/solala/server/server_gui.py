@@ -16,7 +16,8 @@ from nicegui.elements.button import Button
 
 from solala.constants import Constants
 from solala.control import control_loop
-from solala.control.control_mode import BatteryMode, BatteryPolicy, InverterMode, InverterPolicy
+from solala.database.database_service import DatabaseService
+from solala.modes.modes import BatteryCommand, InverterCommand
 from solala.logger import LOGGER
 from solala.resources import IMAGE_FILES, RESOURCES, CSS_FILES
 from solala.server import infographic
@@ -31,9 +32,9 @@ from solala.server.infographic import CLICK_ID_HOME, CLICK_ID_SUN, CLICK_ID_GRID
 from solala.server.master_alarm import MasterAlarm
 from solala.server.page_session import PageSession
 from solala.server.page_updaters import BatteryButtonUpdater, InverterButtonUpdater, InfographicUpdater, \
-    SolarForecastUpdater, PriceForecastUpdater, ChartUpdater, StatusUpdater, RegistersUpdater
+    SolarForecastUpdater, PriceForecastUpdater, ChartUpdater, ConnectionUpdater, StatusUpdater, RegistersUpdater
 from solala.server.ui_state import UIState, UIStateStorage
-from solala.server.units_lookup import CONNECTION_UNITS, PARAMETERS_UNITS, CONSTANTS_UNITS
+from solala.server.units_lookup import PARAMETERS_UNITS
 from solala.utils.async_rlock import AsyncRLock
 from solala.utils.json_extras import JSONDict, render_json
 
@@ -90,16 +91,16 @@ async def _ui_control_buttons(session: PageSession) -> None:
     with ui.element('div').classes('dashboard-card control-card'):
         _control_header('Battery')
         with ui.element('div').classes('control-buttons'):
-            battery_mode_buttons: Mapping[BatteryMode, Button] = {
-                BatteryMode.ENABLE: ui.button('ENABLE'),
-                BatteryMode.DISABLE: ui.button('DISABLE'),
-                BatteryMode.FORCE_CHARGE: ui.button('FORCE CHARGE'),
-                BatteryMode.FORCE_DISCHARGE: ui.button('FORCE DISCHARGE'),
-                BatteryMode.CHARGE_ONLY: ui.button('CHARGE ONLY'),
-                BatteryMode.DISCHARGE_ONLY: ui.button('DISCHARGE ONLY'),
+            battery_mode_buttons: Mapping[BatteryCommand, Button] = {
+                BatteryCommand.ENABLE: ui.button('ENABLE'),
+                BatteryCommand.DISABLE: ui.button('DISABLE'),
+                BatteryCommand.FORCE_CHARGE: ui.button('FORCE CHARGE'),
+                BatteryCommand.FORCE_DISCHARGE: ui.button('FORCE DISCHARGE'),
+                BatteryCommand.CHARGE_ONLY: ui.button('CHARGE ONLY'),
+                BatteryCommand.DISCHARGE_ONLY: ui.button('DISCHARGE ONLY'),
             }
-            battery_policy_buttons: Mapping[BatteryPolicy, Button] = {
-                BatteryPolicy.CHEAP_CHARGE: ui.button('CHEAP ⇒ FORCE CHARGE'),
+            battery_policy_buttons: Mapping[str, Button] = {
+                'CHEAP_CHARGE': ui.button('CHEAP ⇒ FORCE CHARGE'),
             }
 
     # ======================================================
@@ -109,14 +110,14 @@ async def _ui_control_buttons(session: PageSession) -> None:
     with ui.element('div').classes('dashboard-card control-card'):
         _control_header('Inverter')
         with ui.element('div').classes('control-buttons'):
-            inverter_mode_buttons: Mapping[InverterMode, Button] = {
-                InverterMode.ENABLE: ui.button('ENABLE'),
-                InverterMode.DISABLE: ui.button('DISABLE'),
-                InverterMode.FIXED_LIMIT: ui.button('FIXED LIMIT'),
-                InverterMode.ZERO_EXPORT: ui.button('ZERO EXPORT'),
+            inverter_mode_buttons: Mapping[InverterCommand, Button] = {
+                InverterCommand.ENABLE: ui.button('ENABLE'),
+                InverterCommand.DISABLE: ui.button('DISABLE'),
+                InverterCommand.FIXED_LIMIT: ui.button('FIXED LIMIT'),
+                InverterCommand.ZERO_EXPORT: ui.button('ZERO EXPORT'),
             }
-            inverter_policy_buttons: Mapping[InverterPolicy, Button] = {
-                InverterPolicy.NEG_FEED_IN_ZERO_EXPORT: ui.button('NEG FEED-IN ⇒ ZERO EXPORT'),
+            inverter_policy_buttons: Mapping[str, Button] = {
+                'NEG_FEED_IN_ZERO_EXPORT': ui.button('NEG FEED-IN ⇒ ZERO EXPORT'),
             }
 
         mode_buttons = chain(battery_mode_buttons.values(), inverter_mode_buttons.values())
@@ -243,7 +244,7 @@ async def _build_price_page(container: Element, session: PageSession) -> None:
 
 async def _build_graphs_page(container: Element, session: PageSession) -> None:
     """
-    Build daily charts with date navigation and database-loop updates.
+    Build daily charts with date navigation and database change notifications.
     """
     with container:
         swipe_area = ui.element('div').classes('w-full').style('touch-action: pan-y;')
@@ -265,12 +266,13 @@ async def _build_graphs_page(container: Element, session: PageSession) -> None:
                     await persist_legend(chart, selected)
 
             session.on_legend_change = sync_legend
+            for updater in updaters:
+                await session.add_measurement_database_listener(updater)
+                await session.add_database_availability_listener(updater)
             navigator.set_listeners(*(updater.set_day for updater in updaters))
             await navigator.set_day(session.initial_day or date.today())
             session.add_timer(ui.timer(60, navigator.refresh_day_label))
             await navigator.initialise_auto_height()
-            for updater in updaters:
-                await session.add_database_listener(updater)
 
 
 async def _build_status_page(container: Element, session: PageSession) -> None:
@@ -287,19 +289,18 @@ async def _build_status_page(container: Element, session: PageSession) -> None:
             await session.add_control_listener(updater)
 
 
-async def _build_connection_page(container: Element, _: PageSession) -> None:
+async def _build_connection_page(container: Element, session: PageSession) -> None:
     """
-    Display the current connection information as formatted JSON.
+    Keep the connection report current through slot and database availability notifications.
     """
     with container:
         with ui.element('div').classes('w-full'):
             ui.label('Connection').classes('dashboard-card-title')
-            connection_info: JSONDict = await control_loop.get_connection_info()
-            json_as_str = render_json(
-                connection_info, float_format='.2f', units=CONNECTION_UNITS
-            )
             connection_element = ui.code(language='nothing').classes('text-sm w-full grow')
-            connection_element.set_content(json_as_str)
+            updater = ConnectionUpdater(connection_element, session)
+            await session.add_slot_listener(updater)
+            await session.add_database_availability_listener(updater)
+            await session.refresh(updater)
 
 
 async def _build_parameters_page(container: Element, _: PageSession) -> None:
@@ -311,7 +312,7 @@ async def _build_parameters_page(container: Element, _: PageSession) -> None:
             with ui.card().classes('w-full'):
                 ui.label('Policy').classes('dashboard-card-title')
                 policy = ui.code(language='nothing').classes('text-sm w-full grow')
-                policy_json: JSONDict = (await control_loop.get_control_mode()).to_json()
+                policy_json: JSONDict = (await control_loop.get_control_status()).to_json()
                 policy.set_content(render_json(policy_json, units=PARAMETERS_UNITS))
             with ui.card().classes('w-full'):
                 ui.label('Constants').classes('dashboard-card-title')
@@ -321,14 +322,13 @@ async def _build_parameters_page(container: Element, _: PageSession) -> None:
                     render_json(
                         constants_json,
                         remove_key_underscores=False,
-                        units=CONSTANTS_UNITS,
                     )
                 )
 
 
 async def _build_registers_page(container: Element, session: PageSession) -> None:
     """
-    Build the register display and register its refresh listener.
+    Refresh the register display after control steps and delegate slot changes.
     """
     with container:
         with ui.element('div').classes('w-full'):
@@ -339,6 +339,7 @@ async def _build_registers_page(container: Element, session: PageSession) -> Non
                 on_filter_change=session.on_register_filter_change,
             )
             await session.add_control_listener(updater)
+            await session.add_slot_listener(updater)
             await session.refresh(updater)
 
 
@@ -410,9 +411,22 @@ class TabSelector:
             button_container: Element,
             content_container: Element,
             state_storage: UIStateStorage,
+            *,
+            database_service: DatabaseService | None = None,
     ) -> None:
+        """
+        Build the tab buttons and initialise selection and session state.
+
+        Args:
+            colours: Theme colours used to indicate the selected tab.
+            button_container: Container that receives the tab buttons.
+            content_container: Container for the selected tab's contents.
+            state_storage: Storage for page preferences.
+            database_service: Optional source of recorded measurements for the graphs tab.
+        """
         self.content_container: Element = content_container
         self._state_storage = state_storage
+        self._database_service = database_service
         self._state = UIState(tab=_FIRST_TAB)
         self._control_lock = ControlLock(
             self._state, Constants.CONTROL_LOCK_TIMEOUT.total_seconds(), self._control_lock_changed,
@@ -533,6 +547,7 @@ class TabSelector:
                 register_filter=self._state.register_filter,
                 on_register_filter_change=save_register_filter if tab_name == 'Registers' else None,
                 control_lock=self._control_lock,
+                database_service=self._database_service,
             )
             self.active_session = session
             self._build_task = asyncio.create_task(self._build_tab(tab_name, session))
@@ -597,7 +612,7 @@ class TabSelector:
             await session.close()
             if self.active_session is session:
                 self.active_session = None
-                LOGGER.exception('Error building %s tab', tab_name)
+                LOGGER.exception(f'Error building {tab_name} tab')
                 with self.content_container:
                     with ui.card().classes('w-full'):
                         ui.label(f'Unable to display {tab_name}').classes('text-h6')
@@ -623,8 +638,12 @@ async def root_page() -> None:
             button_container = ui.grid(columns=3).classes('w-full gap-2')
 
         content_container = ui.element('div').classes('tab-content w-full')
-        state_storage = UIStateStorage(ui.context.client, {tab.name for tab in _TABS}, _FIRST_TAB)
-        tab_selector = TabSelector(colours, button_container, content_container, state_storage)
+        client = ui.context.client
+        state_storage = UIStateStorage(client, {tab.name for tab in _TABS}, _FIRST_TAB)
+        database_service = getattr(app.state, 'solala_database_service', None)
+        tab_selector = TabSelector(
+            colours, button_container, content_container, state_storage, database_service=database_service,
+        )
 
     with alarm_container:
         master_alarm = MasterAlarm(tab_selector.select_tab)

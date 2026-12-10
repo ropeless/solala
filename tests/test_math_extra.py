@@ -1,3 +1,7 @@
+"""
+Verify safe division for zero, non-finite, and out-of-range values.
+"""
+
 import math
 import unittest
 

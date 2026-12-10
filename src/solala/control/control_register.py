@@ -1,20 +1,20 @@
+"""
+Expose control settings as writable registers that submit configuration updates.
+"""
+
 from collections.abc import Awaitable, Callable
 from functools import partial
 from typing import cast
 
-from solala.control.control_settings import ControlSettings, ControlUpdate, is_finite_price
-from solala.control.control_mode import BatteryMode, BatteryPolicy, ControlMode, InverterMode, InverterPolicy
-from solala.registers.register import WritableRegister
+from solala.control.control_settings import ControlSettings, ControlUpdate
+from solala.control.control_mode import ControlMode, format_mode
+from solala.control.register_manager import CONTROL_STATUS_REGISTER_PREFIX
+from solala.modes.modes import BatteryMode, InverterMode
+from solala.policies.standard_portfolio import build_battery_portfolio, build_inverter_portfolio
+from solala.registers.register import CallRegister, Register, WritableRegister
 from solala.registers.register_bank import RegisterBank
-from solala.registers.register_constraint import PERCENTAGE, RegisterConstraint, enum_strings
-from solala.registers.types import NUMERIC_REGISTER_TYPES, RegisterType, RegisterValue, value_okay
-
-
-_FINITE_PRICE = RegisterConstraint(
-    description='Finite price',
-    accepts=lambda value: is_finite_price(cast(float, value)),
-    supported_types=NUMERIC_REGISTER_TYPES,
-)
+from solala.registers.register_constraint import RegisterConstraint, enum_strings
+from solala.registers.types import RegisterType, RegisterValue, value_okay
 
 
 class _ControlRegister(WritableRegister):
@@ -28,9 +28,9 @@ class _ControlRegister(WritableRegister):
             read: Callable[[ControlMode], RegisterValue],
             write: Callable[[RegisterValue], Awaitable[None]],
             register_type: RegisterType,
-            constraint: RegisterConstraint,
+            constraints: RegisterConstraint | tuple[RegisterConstraint, ...],
     ) -> None:
-        super().__init__(register_type, constraints=(constraint,))
+        super().__init__(register_type, constraints=constraints if isinstance(constraints, tuple) else (constraints,))
         self._controls = controls
         self._read = read
         self._write = write
@@ -45,55 +45,52 @@ class _ControlRegister(WritableRegister):
         await self._write(value)
 
 
-def build_control_registers(controls: ControlSettings) -> RegisterBank:
+def build_control_registers(
+        controls: ControlSettings,
+        *,
+        read_believed_modes: Callable[[], tuple[BatteryMode | None, InverterMode | None]],
+) -> RegisterBank:
     """
-    Bind the battery, inverter, and parameter registers to the settings service.
+    Bind control registers to the believed modes and the settings service.
+
+    Use the names and constraints from each portfolio's parameter catalogue.
     """
     register = partial(_ControlRegister, controls)
-    return RegisterBank({
-        'status/battery/mode': register(
-            lambda mode: mode.battery_mode.name,
-            lambda value: controls.request_battery_mode(BatteryMode[cast(str, value)]),
-            str, enum_strings(*(mode.name for mode in BatteryMode if mode is not BatteryMode.UNKNOWN)),
+    battery = build_battery_portfolio()
+    inverter = build_inverter_portfolio()
+
+    def read_battery_mode() -> str:
+        return format_mode(read_believed_modes()[0])
+
+    def read_inverter_mode() -> str:
+        return format_mode(read_believed_modes()[1])
+
+    prefix = CONTROL_STATUS_REGISTER_PREFIX
+    entries: dict[str, Register] = {
+        f'{prefix}battery/policy': register(
+            lambda mode: mode.battery_policy,
+            lambda value: controls.update(ControlUpdate(battery_policy=cast(str, value))),
+            str, enum_strings(*battery),
         ),
-        'status/battery/policy': register(
-            lambda mode: mode.battery_policy.name,
-            lambda value: controls.update(ControlUpdate(battery_policy=BatteryPolicy[cast(str, value)])),
-            str, enum_strings(*(policy.name for policy in BatteryPolicy)),
+        f'{prefix}battery/mode': CallRegister(read_battery_mode, str),
+        f'{prefix}inverter/policy': register(
+            lambda mode: mode.inverter_policy,
+            lambda value: controls.update(ControlUpdate(inverter_policy=cast(str, value))),
+            str, enum_strings(*inverter),
         ),
-        'status/inverter/mode': register(
-            lambda mode: mode.inverter_mode.name,
-            lambda value: controls.request_inverter_mode(InverterMode[cast(str, value)]),
-            str, enum_strings(*(mode.name for mode in InverterMode if mode is not InverterMode.UNKNOWN)),
-        ),
-        'status/inverter/policy': register(
-            lambda mode: mode.inverter_policy.name,
-            lambda value: controls.update(ControlUpdate(inverter_policy=InverterPolicy[cast(str, value)])),
-            str, enum_strings(*(policy.name for policy in InverterPolicy)),
-        ),
-        'status/parameter/fixed_limit_pct': register(
-            lambda mode: mode.fixed_limit_pct,
-            lambda value: controls.update(ControlUpdate(fixed_limit_pct=cast(float, value))),
-            float, PERCENTAGE,
-        ),
-        'status/parameter/start_charge_price_threshold': register(
-            lambda mode: mode.start_charge_price_threshold,
-            lambda value: controls.update(ControlUpdate(start_charge_price_threshold=cast(float, value))),
-            float, _FINITE_PRICE,
-        ),
-        'status/parameter/stop_charge_price_threshold': register(
-            lambda mode: mode.stop_charge_price_threshold,
-            lambda value: controls.update(ControlUpdate(stop_charge_price_threshold=cast(float, value))),
-            float, _FINITE_PRICE,
-        ),
-        'status/parameter/enable_export_price_threshold': register(
-            lambda mode: mode.enable_export_price_threshold,
-            lambda value: controls.update(ControlUpdate(enable_export_price_threshold=cast(float, value))),
-            float, _FINITE_PRICE,
-        ),
-        'status/parameter/disable_export_price_threshold': register(
-            lambda mode: mode.disable_export_price_threshold,
-            lambda value: controls.update(ControlUpdate(disable_export_price_threshold=cast(float, value))),
-            float, _FINITE_PRICE,
-        ),
-    })
+        f'{prefix}inverter/mode': CallRegister(read_inverter_mode, str),
+    }
+
+    async def write_parameter(field: str, value: RegisterValue) -> None:
+        await controls.update(ControlUpdate(**{field: cast(float, value)}))
+
+    for portfolio in (battery, inverter):
+        for name, parameter in portfolio.parameters.items():
+            path = f'{prefix}parameter/{name}'
+            if path in entries:
+                raise ValueError(f'Duplicate control register: {path}')
+            entries[path] = register(
+                lambda mode, field=name: getattr(mode, field),
+                partial(write_parameter, name), parameter.reg_type, parameter.constraints,
+            )
+    return RegisterBank(entries)

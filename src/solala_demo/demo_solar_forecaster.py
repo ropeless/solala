@@ -1,3 +1,7 @@
+"""
+Fetch and print a solar forecast using the local demo configuration.
+"""
+
 import asyncio
 from datetime import date
 
@@ -6,7 +10,10 @@ from solala.delegates.solar_forecaster.open_meteo_forecaster.open_meteo_forecast
 from solala.delegates.solar_forecaster.solar_forecaster import DailySolarForecast
 
 
-async def main():
+async def main() -> None:
+    """
+    Request today's solar forecast using the local demo configuration and print each result.
+    """
     forecaster = OpenMeteoForecaster(
         latitude=config.LATITUDE,
         longitude=config.LONGITUDE,

@@ -1,17 +1,30 @@
+"""
+Define connection settings for delegate preparation.
+
+The role unions select the connection settings model by its type discriminator.
+The control package consumes validated descriptions to prepare delegates.
+"""
+
 from datetime import time
 import math
-from typing import Annotated, ClassVar, Literal, Self
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from solala.constants import DEFAULT_INVERTER_LIMIT, DEFAULT_INVERTER_EFFICIENCY, DEFAULT_PANEL_TEMPERATURE_COEFFICIENT, \
-    DEFAULT_DB_HOST, DEFAULT_DB_PORT, DEFAULT_DB_NAME
-from solala.control.control_mode import BatteryMode, InverterMode, InverterPolicy, BatteryPolicy
+from solala.constants import DEFAULT_INVERTER_LIMIT, DEFAULT_INVERTER_EFFICIENCY, DEFAULT_PANEL_TEMPERATURE_COEFFICIENT
 from solala.delegates.solar_forecaster.dummy_solar_forecaster import dummy_solar_forecaster
 from solala.delegates.power_consumer.dummy_power_consumer import dummy_power_consumer
 from solala.delegates.power_pricer.dummy_power_pricer import dummy_power_pricer
 from solala.delegates.power_controller.dummy_power_controller import dummy_power_controller
 from solala.utils.dummy_failure import DummyFailure
+
+
+class _ConnectionDescription(BaseModel):
+    """
+    Reject unknown fields in a delegate's connection settings.
+    """
+
+    model_config = ConfigDict(extra='forbid')
 
 
 class DummyControllerFailure(DummyFailure):
@@ -22,7 +35,7 @@ class DummyControllerFailure(DummyFailure):
     location: dummy_power_controller.FailureLocation
 
 
-class DummyControllerConnection(BaseModel):
+class DummyControllerConnection(_ConnectionDescription):
     """
     Configure a simulated power controller and its power limits.
 
@@ -33,7 +46,6 @@ class DummyControllerConnection(BaseModel):
         max_discharge_param: Maximum battery discharging power in watts.
         failure: Optional simulated failure configuration.
     """
-    TYPE: ClassVar[Literal['dummy']] = 'dummy'
     type: Literal['dummy'] = 'dummy'
 
     inverter_limit: float = 8000
@@ -51,7 +63,7 @@ class DummyPricerFailure(DummyFailure):
     location: dummy_power_pricer.FailureLocation
 
 
-class DummyPricerConnection(BaseModel):
+class DummyPricerConnection(_ConnectionDescription):
     """
     Configure a simulated electricity pricer and an optional demand window.
 
@@ -64,7 +76,6 @@ class DummyPricerConnection(BaseModel):
         demand_window: Optional start and end times of a demand window.
         failure: Optional simulated failure configuration.
     """
-    TYPE: ClassVar[Literal['dummy']] = 'dummy'
     type: Literal['dummy'] = 'dummy'
 
     buy_price_min: float = 1
@@ -84,7 +95,7 @@ class DummyConsumerFailure(DummyFailure):
     location: dummy_power_consumer.FailureLocation
 
 
-class DummyConsumerConnection(BaseModel):
+class DummyConsumerConnection(_ConnectionDescription):
     """
     Configure a simulated power consumer.
 
@@ -98,7 +109,6 @@ class DummyConsumerConnection(BaseModel):
         can_switch: Whether the simulated consumer supports switching.
         include_accumulated_energy: Whether to expose simulated accumulated energy.
     """
-    TYPE: ClassVar[Literal['dummy']] = 'dummy'
     type: Literal['dummy'] = 'dummy'
 
     voltage: float = 240
@@ -117,7 +127,7 @@ class DummyForecasterFailure(DummyFailure):
     location: dummy_solar_forecaster.FailureLocation
 
 
-class DummySolarForecasterConnection(BaseModel):
+class DummySolarForecasterConnection(_ConnectionDescription):
     """
     Configure a simulated solar forecaster.
 
@@ -126,7 +136,6 @@ class DummySolarForecasterConnection(BaseModel):
         inverter_limit: Maximum inverter output in watts.
         failure: Optional configured simulated failure.
     """
-    TYPE: ClassVar[Literal['dummy']] = 'dummy'
     type: Literal['dummy'] = 'dummy'
 
     panel_capacity: float = 9000
@@ -134,7 +143,7 @@ class DummySolarForecasterConnection(BaseModel):
     failure: DummyForecasterFailure | None = None
 
 
-class ModbusControllerConnection(BaseModel):
+class ModbusControllerConnection(_ConnectionDescription):
     """
     Configure Modbus power controller.
 
@@ -149,7 +158,6 @@ class ModbusControllerConnection(BaseModel):
         default_MinRsvPct: Default minimum battery reserve from 0 to 100 percent.
         default_WMaxLimPct_RvrtTms: Default inverter control reversion time in seconds.
     """
-    TYPE: ClassVar[Literal['modbus']] = 'modbus'
     type: Literal['modbus'] = 'modbus'
 
     address: str  # The MAC or IP address of the master then slave controllers, separated by commas, semicolons, ampersands, or whitespace.
@@ -163,12 +171,15 @@ class ModbusControllerConnection(BaseModel):
     @field_validator('default_MinRsvPct', mode='before')
     @classmethod
     def _reject_boolean_reserve(cls, value: object) -> object:
+        """
+        Reject booleans before numeric coercion of the battery reserve.
+        """
         if isinstance(value, bool):
             raise ValueError('Battery reserve must be a numeric percentage')
         return value
 
 
-class AmberPricerConnection(BaseModel):
+class AmberPricerConnection(_ConnectionDescription):
     """
     Configure Amber electricity pricing API access.
 
@@ -176,14 +187,13 @@ class AmberPricerConnection(BaseModel):
         api_token: Amber API authentication token.
         nmi: National Metering Identifier for the electricity connection.
     """
-    TYPE: ClassVar[Literal['amber']] = 'amber'
     type: Literal['amber'] = 'amber'
 
     api_token: str
     nmi: str
 
 
-class TeslaWallConnectorConnection(BaseModel):
+class TeslaWallConnectorConnection(_ConnectionDescription):
     """
     Configure a Tesla Wall Connector using its MAC or IP address.
 
@@ -192,7 +202,6 @@ class TeslaWallConnectorConnection(BaseModel):
         cache_duration: Lifetime of each cached API response in seconds.
         timeout: HTTP timeout in seconds.
     """
-    TYPE: ClassVar[Literal['tesla']] = 'tesla'
     type: Literal['tesla'] = 'tesla'
 
     address: str  # MAC or IP address
@@ -200,7 +209,7 @@ class TeslaWallConnectorConnection(BaseModel):
     timeout: float = Field(default=5.0, gt=0, allow_inf_nan=False)
 
 
-class TuyaCloudConnection(BaseModel):
+class TuyaCloudConnection(_ConnectionDescription):
     """
     Configure Tuya API access and electrical measurement scaling.
 
@@ -218,7 +227,6 @@ class TuyaCloudConnection(BaseModel):
         connect_timeout: Seconds to allow for establishing an HTTP connection.
         read_timeout: Seconds to wait for incoming data before timing out.
     """
-    TYPE: ClassVar[Literal['tuya_cloud']] = 'tuya_cloud'
     type: Literal['tuya_cloud'] = 'tuya_cloud'
 
     access_id: str
@@ -237,12 +245,15 @@ class TuyaCloudConnection(BaseModel):
     @field_validator('calibration_factor')
     @classmethod
     def validate_calibration_factor(cls, value: float) -> float:
+        """
+        Require a positive, finite calibration factor.
+        """
         if not math.isfinite(value) or value <= 0:
             raise ValueError('calibration_factor must be positive and finite')
         return value
 
 
-class TuyaLocalConnection(BaseModel):
+class TuyaLocalConnection(_ConnectionDescription):
     """
     Configure a Tuya smart plug accessed directly over the LAN.
 
@@ -255,7 +266,6 @@ class TuyaLocalConnection(BaseModel):
         timeout: Socket timeout in seconds.
         cache_duration: Lifetime of a cached LAN status response in seconds.
     """
-    TYPE: ClassVar[Literal['tuya_local']] = 'tuya_local'
     type: Literal['tuya_local'] = 'tuya_local'
 
     host: str
@@ -269,12 +279,15 @@ class TuyaLocalConnection(BaseModel):
     @field_validator('calibration_factor')
     @classmethod
     def validate_calibration_factor(cls, value: float) -> float:
+        """
+        Require a positive, finite calibration factor.
+        """
         if not math.isfinite(value) or value <= 0:
             raise ValueError('calibration_factor must be positive and finite')
         return value
 
 
-class MatterConnection(BaseModel):
+class MatterConnection(_ConnectionDescription):
     """
     Configure a Matter power consumer through a Matter Server.
 
@@ -289,7 +302,6 @@ class MatterConnection(BaseModel):
             receiving its matching reply after acquiring the request lock.
         cache_duration: How long to reuse node attributes, in seconds.
     """
-    TYPE: ClassVar[Literal['matter']] = 'matter'
     type: Literal['matter'] = 'matter'
 
     host: str
@@ -302,7 +314,7 @@ class MatterConnection(BaseModel):
     cache_duration: float = Field(default=0.1, ge=0, allow_inf_nan=False)
 
 
-class OpenMeteoConnection(BaseModel):
+class OpenMeteoConnection(_ConnectionDescription):
     """
     Configure the Open-Meteo solar forecast and photovoltaic system model.
 
@@ -316,7 +328,6 @@ class OpenMeteoConnection(BaseModel):
         inverter_limit: Maximum inverter output in watts.
         inverter_efficiency: Inverter conversion efficiency as a fraction.
     """
-    TYPE: ClassVar[Literal['open_meteo']] = 'open_meteo'
     type: Literal['open_meteo'] = 'open_meteo'
 
     latitude: float
@@ -327,34 +338,6 @@ class OpenMeteoConnection(BaseModel):
     panel_temperature_coefficient: float = DEFAULT_PANEL_TEMPERATURE_COEFFICIENT
     inverter_limit: float = DEFAULT_INVERTER_LIMIT
     inverter_efficiency: float = DEFAULT_INVERTER_EFFICIENCY
-
-
-class DatabaseConnection(BaseModel):
-    """
-    Configure PostgreSQL connection credentials, server details, and pool sizes.
-
-    Attributes:
-        role: Database username.
-        password: Database password.
-        host: Database server hostname or IP address.
-        port: Database server port.
-        database_name: Database name.
-        min_pool_size: Minimum number of pooled connections.
-        max_pool_size: Maximum number of pooled connections.
-    """
-    role: str
-    password: str
-    host: str = DEFAULT_DB_HOST
-    port: int = DEFAULT_DB_PORT
-    database_name: str = DEFAULT_DB_NAME
-    min_pool_size: int = Field(default=2, ge=0)
-    max_pool_size: int = Field(default=8, gt=0)
-
-    @model_validator(mode='after')
-    def _validate_pool_sizes(self) -> Self:
-        if self.max_pool_size < self.min_pool_size:
-            raise ValueError('max_pool_size must be at least min_pool_size')
-        return self
 
 
 # =====================================================================================
@@ -380,30 +363,3 @@ type ForecasterConnection = Annotated[
     DummySolarForecasterConnection | OpenMeteoConnection,
     Field(discriminator='type')
 ]
-
-
-class Settings(BaseModel):
-    """
-    Hold delegate connections, operating modes, policies, and control settings.
-
-    Optional connection fields identify configured services. Policy thresholds
-    control the behaviour of the control loop.
-    """
-
-    controller: ControllerConnection | None = None
-    pricer: PricerConnection | None = None
-    forecaster: ForecasterConnection | None = None
-    consumers: dict[str, ConsumerConnection] | None = None
-    database: DatabaseConnection | None = None
-
-    battery_mode: BatteryMode | None = None
-    inverter_mode: InverterMode | None = None
-    battery_policy: BatteryPolicy | None = None
-    inverter_policy: InverterPolicy | None = None
-
-    # Mode and policy parameters
-    fixed_limit_pct: float | None = Field(default=None, ge=0, le=100, allow_inf_nan=False)
-    disable_export_price_threshold: float | None = Field(default=None, allow_inf_nan=False)
-    enable_export_price_threshold: float | None = Field(default=None, allow_inf_nan=False)
-    start_charge_price_threshold: float | None = Field(default=None, allow_inf_nan=False)
-    stop_charge_price_threshold: float | None = Field(default=None, allow_inf_nan=False)

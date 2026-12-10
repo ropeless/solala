@@ -1,3 +1,7 @@
+"""
+Align measurements and forecasts to a daily chart time grid.
+"""
+
 from datetime import date, datetime, timedelta
 from collections.abc import Iterable, Sequence
 
@@ -5,6 +9,7 @@ import numpy as np
 from scipy.interpolate import CubicSpline
 
 from solala.database.measurement import Measurement
+from solala.delegates.power_pricer.power_pricer import PossibleDemandWindow
 from solala.delegates.power_pricer.price import Price
 from solala.delegates.solar_forecaster.solar_forecast import DailySolarForecast
 from solala.utils.time_extras import local_time_zone, ensure_date, date_to_datetime
@@ -26,7 +31,7 @@ class GraphingInterpolator:
             measurements: Sequence[Measurement],
             price_forecast: Sequence[Price],
             solar_forecast: DailySolarForecast,
-            demand_window: tuple[datetime, datetime] | None
+            demand_window: PossibleDemandWindow
     ) -> None:
         """
         Prepare the daily time grid and source timestamps.
@@ -59,7 +64,7 @@ class GraphingInterpolator:
         self._demand_window = demand_window
 
     @property
-    def demand_window(self) -> tuple[datetime, datetime] | None:
+    def demand_window(self) -> PossibleDemandWindow:
         """
         Return the optional demand-window time interval.
         """
@@ -224,6 +229,8 @@ class GraphingInterpolator:
     ) -> list[float]:
         """
         Interpolate `values` onto the daily time grid using straight-line segments.
+
+        Missing samples outside the measured interval default to NaN.
         """
         if len(values) == 0:
             return []
@@ -235,8 +242,9 @@ class GraphingInterpolator:
             self,
             timestamps: np.ndarray,
             values: list[float],
-            left: float | None = np.nan,
-            right: float | None = np.nan,
+            *,
+            left: float | None,
+            right: float | None,
     ) -> list[float]:
         """
         Interpolate `values` onto the daily time grid using a cubic spline.
@@ -274,6 +282,8 @@ class GraphingInterpolator:
     ) -> list[float]:
         """
         Interpolate `values` onto the daily time grid using the "nearest neighbour" algorithm.
+
+        Missing samples outside the measured interval default to NaN.
         """
         if len(values) == 0:
             return []

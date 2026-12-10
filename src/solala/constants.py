@@ -78,8 +78,11 @@ class Constants:
     LOOP_TIME: timedelta = _seconds(5)  # target duration for each loop iteration - should be a factor of 1 minute
     OVERDUE_THRESHOLD: timedelta = _seconds(5)  # additional grace period for the control-loop heartbeat
     LOOP_MIN_SLEEP_TIME: timedelta = _seconds(1)  # minimum sleep time for each loop iteration
-    MAX_SHUTDOWN_TIMEOUT: timedelta = _seconds(10)  # separate budgets for HTTP shutdown and delegate cleanup
-    CONTROL_DURATION: int = 11  # number of seconds a control remains active
+    DELEGATE_REQUEST_TIMEOUT: timedelta = _seconds(5)
+    SHUTDOWN_CONFIGURATION_TIMEOUT: timedelta = _seconds(30)
+    MAX_SHUTDOWN_TIMEOUT: timedelta = _seconds(45)  # Shared clean-up deadline measured from shutdown start.
+    SHUTDOWN_FINAL_TIMEOUT: timedelta = _seconds(60)
+    CONTROL_DURATION: timedelta = _seconds(11)  # Device commands require whole seconds.
     DATABASE_LOG_LOOP_TIME: timedelta = _minutes(5)  # target duration for each loop iteration - should be a factor of 1 hour
 
     PRICE_SETTLE_CHECK: timedelta = _seconds(9)  # check delay to see if the power price has settled

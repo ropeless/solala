@@ -1,3 +1,7 @@
+"""
+Demonstrate several simultaneous delegate failures in the GUI.
+"""
+
 from solala.delegates.power_consumer.dummy_power_consumer.dummy_power_consumer import (
     FailureLocation as ConsumerFailureLocation,
 )

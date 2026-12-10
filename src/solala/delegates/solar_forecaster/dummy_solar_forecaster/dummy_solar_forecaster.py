@@ -1,3 +1,7 @@
+"""
+Produce simulated solar forecasts without an external weather service.
+"""
+
 import random
 from datetime import datetime, timedelta, date
 from enum import auto
@@ -37,12 +41,7 @@ class DummySolarForecaster(SolarForecaster):
     generated forecasts.
     """
 
-    def __init__(
-            self,
-            panel_capacity: float,
-            inverter_limit: float, *,
-            failure: DummyFailure | None = None,
-    ) -> None:
+    def __init__(self, panel_capacity: float, inverter_limit: float, *, failure: DummyFailure | None = None) -> None:
         """
         Initialise the dummy solar forecaster.
 

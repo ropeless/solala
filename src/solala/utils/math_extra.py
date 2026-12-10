@@ -1,3 +1,7 @@
+"""
+Provide arithmetic helpers for calculations with unusual inputs.
+"""
+
 import math
 
 

@@ -7,6 +7,8 @@
   with an `__init__.py` so the suite can discover them.
 - Name each module `test_XXXX.py`, where `XXXX` identifies the package,
   module, or other unit under test.
+- Use `#` comments to describe what a test function or method verifies. The
+  test runner displays test docstrings as part of its console output.
 
 ## Test-driven development
 
@@ -18,7 +20,7 @@ After applying the fix, rerun the test and confirm that it passes.
 
 ## Test isolation
 
-- Keep test inputs and fixtures under `src/` or `tests/`.
+- Keep checked-in test inputs and fixtures under `src/` or `tests/`.
 - Keep generated fixtures in a unique directory created with
   `tempfile.TemporaryDirectory()` outside the checkout, and clean it up after the test.
   Use `tests.unittest_fixture.temporary_fixture_directory()` as a context manager
@@ -34,7 +36,7 @@ After applying the fix, rerun the test and confirm that it passes.
 
 ## Running the suite
 
-Install the test dependencies with `poetry install --with test`. Run the full
+Install the project dependencies with `poetry install`. Run the full
 suite from the project root in PowerShell with the project environment
 active. The project runner honours module-level `suite()`
 functions.

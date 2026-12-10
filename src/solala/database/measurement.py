@@ -1,8 +1,11 @@
+"""
+Define the measurement record stored by the database service.
+"""
+
 from datetime import datetime
 
 from pydantic import BaseModel
 
-from solala.control.control_mode import BatteryMode, BatteryPolicy, InverterMode, InverterPolicy
 from solala.delegates.solar_forecaster.weather_code import WeatherCode
 
 
@@ -57,10 +60,10 @@ class Measurement(BaseModel):
     accumulated_battery_energy_charge: float
     accumulated_battery_energy_discharge: float
 
-    battery_mode: BatteryMode
-    battery_policy: BatteryPolicy
-    inverter_mode: InverterMode
-    inverter_policy: InverterPolicy
+    battery_mode: str
+    battery_policy: str
+    inverter_mode: str
+    inverter_policy: str
 
     forecast_irradiance: float  # W/m^2
     forecast_temperature: float  # Celsius

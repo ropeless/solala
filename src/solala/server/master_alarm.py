@@ -33,6 +33,9 @@ class MasterAlarm:
     """
 
     def __init__(self, select_tab: Callable[[str], Awaitable[None]]) -> None:
+        """
+        Create the alarm display and bind the control used to open the details tab.
+        """
         self._select_tab = select_tab
         self._state = DISCONNECTED
         self._issues: tuple[HealthIssue, ...] = ()
@@ -189,9 +192,9 @@ class MasterAlarm:
             for issue in self._issues:
                 with ui.card().classes('w-full'):
                     ui.label(f'{issue.severity.name}: {issue.message}').classes('text-weight-medium')
-                    ui.label(f'First: {issue.first_seen.astimezone().strftime("%Y-%m-%d %H:%M:%S")}').classes(
+                    ui.label(f'First: {issue.first_seen.astimezone().strftime('%Y-%m-%d %H:%M:%S')}').classes(
                         'text-caption')
-                    ui.label(f'Last: {issue.last_seen.astimezone().strftime("%Y-%m-%d %H:%M:%S")}').classes(
+                    ui.label(f'Last: {issue.last_seen.astimezone().strftime('%Y-%m-%d %H:%M:%S')}').classes(
                         'text-caption')
                     ui.label(f'Occurrences: {issue.occurrences}').classes('text-caption')
 

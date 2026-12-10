@@ -1,3 +1,7 @@
+"""
+Define the delegate interface for daily solar forecasts.
+"""
+
 from abc import ABC, abstractmethod
 from datetime import date
 from types import TracebackType

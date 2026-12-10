@@ -1,10 +1,14 @@
+"""
+Configure and inject serializable failures into simulated delegates.
+"""
+
 import asyncio
 import random
 from abc import abstractmethod
 from enum import StrEnum
 from typing import Annotated, Any, Self
 
-from pydantic import BaseModel, Field, PrivateAttr, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 from pydantic import PlainSerializer, PlainValidator
 
 from solala.utils.json_extras import JSONDict
@@ -101,6 +105,8 @@ class DummyFailure(BaseModel):
         sleep: Delay in seconds before returning or raising.
         max_injections: Optional number of times to inject the failure.
     """
+
+    model_config = ConfigDict(extra='forbid')
 
     location: FailureLocation
     probability: float = Field(default=1.0, gt=0.0, le=1.0)

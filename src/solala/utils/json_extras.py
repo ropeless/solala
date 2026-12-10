@@ -1,3 +1,7 @@
+"""
+Convert, filter, and render JSON-compatible values.
+"""
+
 import inspect
 import json
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
@@ -141,7 +145,7 @@ def render_json(
         float_format: str = '.2g',
         units: Mapping[str, str] | None = None,
         remove_key_underscores: bool = True,
-        remove_value_underscores: bool = True,
+        remove_value_underscores: bool = False,
         ensure_ascii: bool = False,
 ) -> str:
     """
@@ -198,6 +202,9 @@ def render_json(
         return text
 
     def scalar(item: JSONPrimitive, key: str | None = None) -> str:
+        """
+        Render a scalar value and apply the configured display rules.
+        """
         if item is None:
             return 'none'
         if isinstance(item, bool):
@@ -243,6 +250,9 @@ def render_json(
         return True
 
     def render(item: JSONValue, level: int, key: str | None = None) -> str:
+        """
+        Render nested JSON collections recursively with labels and indentation.
+        """
         if isinstance(item, Mapping):
             lines: list[str] = []
             for child_key, child in item.items():
@@ -259,7 +269,8 @@ def render_json(
 
         if isinstance(item, Sequence) and not isinstance(item, str):
             if simple(item):
-                return '[' + ', '.join(scalar(child) for child in item) + ']'
+                values = ', '.join(scalar(child) for child in item)
+                return f'[{values}]'
             lines = ['[']
             for index, child in enumerate(item, 1):
                 if not visible(child):
@@ -269,7 +280,7 @@ def render_json(
                     lines.append(prefix)
                     lines.append(render(child, level + 1))
                 else:
-                    lines.append(prefix + ' ' + render(child, level + 1))
+                    lines.append(f'{prefix} {render(child, level + 1)}')
             lines.append(f'{spacing * level}]')
             return '\n'.join(lines)
 
@@ -314,6 +325,9 @@ def _to_json(
         datetime_format: str,
         date_format: str,
 ) -> JSONDict:
+    """
+    Convert supported values recursively to JSON-compatible values with the requested exclusions.
+    """
     if isinstance(thing, BaseModel):
         items = thing.__dict__.items()
         exclude_names = set(exclude_names)

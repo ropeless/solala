@@ -1,3 +1,7 @@
+"""
+Discover Modbus register models and verify managed register writes.
+"""
+
 import asyncio
 from collections.abc import AsyncGenerator, Mapping, Sequence
 from contextlib import AsyncExitStack, aclosing, asynccontextmanager
@@ -64,15 +68,18 @@ class WritableModbusRegister(ModbusRegister, WritableRegister):
         self._context = context
 
     async def _set(self, value: RegisterValue) -> None:
+        """
+        Write and verify the requested value, recording diagnostics if confirmation fails.
+        """
         diagnostics: list[str] = []
         try:
             async with aclosing(self.set_verified(cast(int | float, value), force=True)) as results:
                 async for message, error in results:
                     if error:
                         diagnostics.append(message)
-                        LOGGER.error('Modbus register write: %s', message)
+                        LOGGER.error(f'Modbus register write: {message}')
                     else:
-                        LOGGER.info('Modbus register write: %s', message)
+                        LOGGER.info(f'Modbus register write: {message}')
         except Exception as cause:
             if not diagnostics:
                 diagnostics.append(str(cause) or type(cause).__name__)

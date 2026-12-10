@@ -1,3 +1,7 @@
+"""
+Verify encoding and decoding of scaled Modbus register values.
+"""
+
 import unittest
 from unittest.mock import AsyncMock, Mock
 

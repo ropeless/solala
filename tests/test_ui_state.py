@@ -1,3 +1,7 @@
+"""
+Verify UI preference updates and persistence.
+"""
+
 import asyncio
 import unittest
 from datetime import date
@@ -57,9 +61,7 @@ class UIStateTestCase(unittest.TestCase):
         self.assertEqual(UIState.from_dict({}, TABS, DEFAULT_TAB), UIState(tab=DEFAULT_TAB))
 
     def test_browser_state_cannot_restore_an_unlocked_session(self) -> None:
-        """
-        Start locked even when reloading a page that was unlocked.
-        """
+        # Start locked even when reloading a page that was unlocked.
         state = UIState(tab=DEFAULT_TAB, controls_locked=False)
         stored = state.to_dict()
         self.assertNotIn('controls_locked', stored)

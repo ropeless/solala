@@ -1,3 +1,7 @@
+"""
+Demonstrate status requests against a Tapo device through Matter.
+"""
+
 import asyncio
 import json
 from typing import Any
@@ -51,9 +55,9 @@ def show_node(node: dict[str, Any]) -> None:
     def attribute(_cluster: int, _number: int) -> Any:
         return attributes.get(f'{endpoint}/{_cluster}/{_number}')
 
-    print(f'Node: {node["node_id"]}, available: {node.get("available")}')
-    print(f'  Device: {attributes.get("0/40/1")} {attributes.get("0/40/3")}')
-    print(f'  Switch: {"on" if attribute(6, 0) else "off" if attribute(6, 0) is False else "unknown"}')
+    print(f'Node: {node['node_id']}, available: {node.get('available')}')
+    print(f'  Device: {attributes.get('0/40/1')} {attributes.get('0/40/3')}')
+    print(f'  Switch: {'on' if attribute(6, 0) else 'off' if attribute(6, 0) is False else 'unknown'}')
 
     # Matter ElectricalPowerMeasurement reports milliwatts, millivolts and milliamps.
     for label, cluster, number, divisor, unit in (
@@ -66,7 +70,7 @@ def show_node(node: dict[str, Any]) -> None:
 
     energy = attribute(145, 1)
     if isinstance(energy, dict) and isinstance(energy.get('0'), (int, float)):
-        print(f'  Energy: {energy["0"] / 1000} Wh')
+        print(f'  Energy: {energy['0'] / 1000} Wh')
     else:
         print('  Energy: unavailable')
 
@@ -89,7 +93,7 @@ async def main() -> None:
             greeting = await ws.receive_json(timeout=15)
             if 'sdk_version' not in greeting:
                 raise RuntimeError(f'Unexpected Matter Server greeting: {greeting!r}')
-            print(f'Server: {greeting["sdk_version"]}')
+            print(f'Server: {greeting['sdk_version']}')
 
             nodes = await request(ws, 'get_nodes')
             for node in nodes:

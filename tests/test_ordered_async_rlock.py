@@ -1,3 +1,7 @@
+"""
+Verify ordered reentrant lock ownership and cancellation.
+"""
+
 import asyncio
 import unittest
 
@@ -6,7 +10,8 @@ from solala.utils.ordered_async_rlock import OrderedAsyncRLock
 
 class OrderedAsyncRLockTestCase(unittest.IsolatedAsyncioTestCase):
 
-    async def test_ascending_order_is_allowed(self):
+    @staticmethod
+    async def test_ascending_order_is_allowed() -> None:
         connections = OrderedAsyncRLock(10)
         control = OrderedAsyncRLock(20)
         cache = OrderedAsyncRLock(30)
@@ -16,7 +21,7 @@ class OrderedAsyncRLockTestCase(unittest.IsolatedAsyncioTestCase):
                 async with cache:
                     pass
 
-    async def test_descending_order_is_rejected(self):
+    async def test_descending_order_is_rejected(self) -> None:
         connections = OrderedAsyncRLock(10)
         cache = OrderedAsyncRLock(30)
 
@@ -27,7 +32,8 @@ class OrderedAsyncRLockTestCase(unittest.IsolatedAsyncioTestCase):
         async with connections:
             pass
 
-    async def test_reentrant_acquisition_is_allowed_after_higher_rank(self):
+    @staticmethod
+    async def test_reentrant_acquisition_is_allowed_after_higher_rank() -> None:
         connections = OrderedAsyncRLock(10)
         control = OrderedAsyncRLock(20)
 
@@ -36,7 +42,8 @@ class OrderedAsyncRLockTestCase(unittest.IsolatedAsyncioTestCase):
                 async with connections:
                     pass
 
-    async def test_released_lock_no_longer_affects_order(self):
+    @staticmethod
+    async def test_released_lock_no_longer_affects_order() -> None:
         connections = OrderedAsyncRLock(10)
         cache = OrderedAsyncRLock(30)
 
@@ -45,7 +52,7 @@ class OrderedAsyncRLockTestCase(unittest.IsolatedAsyncioTestCase):
         async with connections:
             pass
 
-    async def test_partial_reentrant_release_retains_ordering(self):
+    async def test_partial_reentrant_release_retains_ordering(self) -> None:
         connections = OrderedAsyncRLock(10)
         cache = OrderedAsyncRLock(30)
 
@@ -61,7 +68,8 @@ class OrderedAsyncRLockTestCase(unittest.IsolatedAsyncioTestCase):
         async with connections:
             pass
 
-    async def test_child_task_does_not_inherit_parent_ownership(self):
+    @staticmethod
+    async def test_child_task_does_not_inherit_parent_ownership() -> None:
         connections = OrderedAsyncRLock(10)
         cache = OrderedAsyncRLock(30)
 
@@ -72,7 +80,7 @@ class OrderedAsyncRLockTestCase(unittest.IsolatedAsyncioTestCase):
         async with cache:
             await asyncio.wait_for(asyncio.create_task(child()), timeout=1)
 
-    async def test_competing_tasks_are_excluded(self):
+    async def test_competing_tasks_are_excluded(self) -> None:
         lock = OrderedAsyncRLock(20)
         entered = asyncio.Event()
 
@@ -88,7 +96,7 @@ class OrderedAsyncRLockTestCase(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(task, timeout=1)
         self.assertTrue(entered.is_set())
 
-    async def test_cancelled_waiter_does_not_record_ownership(self):
+    async def test_cancelled_waiter_does_not_record_ownership(self) -> None:
         lock = OrderedAsyncRLock(20)
         async with lock:
             task = asyncio.create_task(lock.acquire())
@@ -100,7 +108,7 @@ class OrderedAsyncRLockTestCase(unittest.IsolatedAsyncioTestCase):
         async with lock:
             pass
 
-    async def test_exception_releases_ownership(self):
+    async def test_exception_releases_ownership(self) -> None:
         cache = OrderedAsyncRLock(30)
         connections = OrderedAsyncRLock(10)
 
@@ -111,7 +119,7 @@ class OrderedAsyncRLockTestCase(unittest.IsolatedAsyncioTestCase):
         async with connections:
             pass
 
-    async def test_non_owner_release_is_rejected(self):
+    async def test_non_owner_release_is_rejected(self) -> None:
         lock = OrderedAsyncRLock(20)
         async with lock:
             async def other():

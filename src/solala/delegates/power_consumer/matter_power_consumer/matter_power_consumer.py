@@ -1,3 +1,7 @@
+"""
+Read measurements and control a Matter consumer through its server.
+"""
+
 import asyncio
 import json
 from functools import partial
@@ -109,7 +113,7 @@ class MatterPowerConsumer(PowerConsumer):
             cache_duration: How long to reuse node attributes, in seconds.
         """
         super().__init__(can_switch=True)
-        self._url = f'{"wss" if secure else "ws"}://{host}:{port}/ws'
+        self._url = f'{'wss' if secure else 'ws'}://{host}:{port}/ws'
         self._node_id = node_id
         self._endpoint_id = endpoint_id
         self._timeout = timeout
@@ -286,6 +290,9 @@ class MatterPowerConsumer(PowerConsumer):
             return None
 
     async def get_status(self) -> ConsumerStatus:
+        """
+        Validate cached Matter attributes and convert electrical measurements to Solala units.
+        """
         attribute: _ATTRIBUTE_FUNCTION = await self._attribute()
         on = attribute(6, 0)
         if not isinstance(on, bool):
@@ -336,6 +343,9 @@ class MatterPowerConsumer(PowerConsumer):
             await self._attributes_cache.invalidate()
 
     async def get_registers(self) -> RegisterBank:
+        """
+        Discover the switch and attribute registers once for the current Matter connection.
+        """
         bank = self._register_bank
         if bank is None:
             async with self._register_bank_lock:

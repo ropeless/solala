@@ -60,8 +60,10 @@ Documentation
   policies and price thresholds.
 - [Software Architecture and Design](docs/architecture.md) — components,
   delegates, data flow and design principles.
+- [UX and UI Design](docs/ux-ui-design.md) — operator workflows and interface
+  presentation.
 - [Error Handling and Recovery](docs/error_handling.md) — intended failure
-  isolation, recovery policy and master alarm conditions.
+  isolation, recovery policy and health reporting.
 - [Development and Testing](docs/development.md) — tests and adding new
   hardware or service integrations.
 

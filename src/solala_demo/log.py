@@ -1,3 +1,7 @@
+"""
+Configure console logging for standalone Solala demos.
+"""
+
 import logging
 import sys
 
@@ -5,7 +9,7 @@ from solala.utils.local_config_help import config
 from solala.logger import LOGGER
 
 
-def configure_logger(level: int | str = logging.INFO):
+def configure_logger(level: int | str = logging.INFO) -> None:
     """
     Set up the stdout log handler for the Solala logger
     """

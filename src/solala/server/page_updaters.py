@@ -6,7 +6,7 @@ import asyncio
 from abc import abstractmethod
 from collections.abc import Callable, Sequence
 from contextlib import aclosing
-from datetime import datetime, date
+from datetime import date
 from enum import Enum
 from functools import partial
 from html import escape
@@ -19,9 +19,11 @@ from nicegui.elements.mixins.content_element import ContentElement
 
 from solala.constants import GUI_DATE_FORMAT, GUI_TIME_FORMAT, Units, Constants
 from solala.control import control_loop
-from solala.control.loop_listener import LoopListener
-from solala.control.control_mode import InverterMode, InverterPolicy, BatteryMode, BatteryPolicy, ControlMode
+from solala.control.control_mode import ControlMode
+from solala.modes.modes import BatteryCommand, InverterCommand
+from solala.policies.standard_portfolio import manual_key
 from solala.control.control_settings import ControlUpdate
+from solala.delegates.power_pricer.power_pricer import PossibleDemandWindow
 from solala.delegates.power_pricer.price import Price
 from solala.delegates.solar_forecaster.solar_forecast import DailySolarForecast, SolarForecast
 from solala.delegates.solar_forecaster.weather_code import WeatherCode
@@ -37,16 +39,16 @@ from solala.server.icons import weather_code_to_icon_url
 from solala.server.infographic import Infographic
 from solala.server.page_session import PageSession
 from solala.server.register_filter import compile_register_filter
-from solala.server.units_lookup import STATUS_UNITS
+from solala.server.units_lookup import CONNECTION_UNITS, STATUS_UNITS
+from solala.utils.change_listener import ChangeListener
 from solala.utils.json_extras import JSONDict, render_json
 from solala.utils.lifecycle_cache import read_cache_for_refresh
 from solala.utils.time_extras import now
 
 
-class StatusListener(LoopListener):
+class StatusListener(ChangeListener):
     """
-    A partial abstract implementation of a LoopListener where an updater requires
-    the result of `control_loop.get_status()`.
+    Refresh an updater from the current control status.
 
     Subclasses implement `_update()` to refresh their own page elements.
     """
@@ -61,7 +63,7 @@ class StatusListener(LoopListener):
         ...
 
 
-class InverterButtonUpdater(LoopListener):
+class InverterButtonUpdater(ChangeListener):
     """
     Updater for inverter control buttons so that buttons reflect the
     selected mode and policy.
@@ -69,19 +71,22 @@ class InverterButtonUpdater(LoopListener):
 
     def __init__(
             self,
-            mode_buttons: Mapping[InverterMode, Button],
-            policy_buttons: Mapping[InverterPolicy, Button],
+            mode_buttons: Mapping[InverterCommand, Button],
+            policy_buttons: Mapping[str, Button],
             session: PageSession,
     ) -> None:
+        """
+        Bind inverter mode and policy buttons to the current page session.
+        """
         super().__init__()
         self._session = session
         self._mode_buttons = mode_buttons
         self._policy_buttons = policy_buttons
-        self._selection: tuple[InverterMode | None, InverterPolicy] = (None, InverterPolicy.MANUAL)
+        self._selection: tuple[InverterCommand | None, str] = (None, 'IDLE')
 
         for mode, button in mode_buttons.items():
             button.on_click(partial(
-                self._click, mode, InverterPolicy.MANUAL
+                self._click, mode, manual_key(mode)
             ))
         for policy, button in policy_buttons.items():
             button.on_click(partial(
@@ -95,7 +100,7 @@ class InverterButtonUpdater(LoopListener):
         """
         _button_visual_update(self._mode_buttons, self._policy_buttons, *self._selection, locked=locked)
 
-    async def _click(self, mode: InverterMode | None, policy: InverterPolicy) -> None:
+    async def _click(self, mode: InverterCommand | None, policy: str) -> None:
         """
         Submit an inverter control action only while the control lock allows it.
         """
@@ -113,11 +118,11 @@ class InverterButtonUpdater(LoopListener):
 
     async def update(self) -> None:
         status: ControlMode = await control_loop.get_control_mode()
-        self._selection = status.inverter_mode, status.inverter_policy
+        self._selection = (status.inverter_mode.command if status.inverter_mode is not None else None), status.inverter_policy
         self._render_selection(self._session.controls_locked)
 
 
-class BatteryButtonUpdater(LoopListener):
+class BatteryButtonUpdater(ChangeListener):
     """
     Updater for battery control buttons so that buttons reflect the
     selected mode and policy.
@@ -125,19 +130,22 @@ class BatteryButtonUpdater(LoopListener):
 
     def __init__(
             self,
-            mode_buttons: Mapping[BatteryMode, Button],
-            policy_buttons: Mapping[BatteryPolicy, Button],
+            mode_buttons: Mapping[BatteryCommand, Button],
+            policy_buttons: Mapping[str, Button],
             session: PageSession,
     ) -> None:
+        """
+        Bind battery mode and policy buttons to the current page session.
+        """
         super().__init__()
         self._session = session
         self._mode_buttons = mode_buttons
         self._policy_buttons = policy_buttons
-        self._selection: tuple[BatteryMode | None, BatteryPolicy] = (None, BatteryPolicy.MANUAL)
+        self._selection: tuple[BatteryCommand | None, str] = (None, 'IDLE')
 
         for mode, button in mode_buttons.items():
             button.on_click(partial(
-                self._click, mode, BatteryPolicy.MANUAL
+                self._click, mode, manual_key(mode)
             ))
         for policy, button in policy_buttons.items():
             button.on_click(partial(
@@ -151,7 +159,7 @@ class BatteryButtonUpdater(LoopListener):
         """
         _button_visual_update(self._mode_buttons, self._policy_buttons, *self._selection, locked=locked)
 
-    async def _click(self, mode: BatteryMode | None, policy: BatteryPolicy) -> None:
+    async def _click(self, mode: BatteryCommand | None, policy: str) -> None:
         """
         Submit a battery control action only while the control lock allows it.
         """
@@ -169,15 +177,15 @@ class BatteryButtonUpdater(LoopListener):
 
     async def update(self) -> None:
         status: ControlMode = await control_loop.get_control_mode()
-        self._selection = status.battery_mode, status.battery_policy
+        self._selection = (status.battery_mode.command if status.battery_mode is not None else None), status.battery_policy
         self._render_selection(self._session.controls_locked)
 
 
-def _button_visual_update[Mode: Enum, Policy: Enum](
+def _button_visual_update[Mode: Enum](
         mode_buttons: Mapping[Mode, Button],
-        policy_buttons: Mapping[Policy, Button],
+        policy_buttons: Mapping[str, Button],
         current_mode: Mode | None,
-        current_policy: Policy,
+        current_policy: str,
         *,
         locked: bool,
 ) -> None:
@@ -194,7 +202,7 @@ def _button_visual_update[Mode: Enum, Policy: Enum](
         accessible_label = None
         if current_mode != mode:
             state_class = unselected
-        elif current_policy.name == 'MANUAL':
+        elif current_policy.startswith('MANUAL('):
             state_class = locked_selected if locked else selected
             accessible_label = f'{button.text}, selected'
         else:
@@ -249,13 +257,20 @@ class InfographicUpdater(StatusListener):
         self.infographic_element.set_content(self.infographic.as_svg())
 
 
-class RegistersUpdater(LoopListener):
+class RegistersUpdater(ChangeListener):
     """
     Display filtered register names and values from the current control-loop iteration.
     """
 
-    def __init__(self, session: PageSession, initial_filter: str = '',
-                 on_filter_change: Callable[[str], None] | None = None) -> None:
+    def __init__(
+            self,
+            session: PageSession,
+            initial_filter: str = '',
+            on_filter_change: Callable[[str], None] | None = None,
+    ) -> None:
+        """
+        Request discovery and initialize the register catalogue view and write controls.
+        """
         super().__init__()
         self._session = session
         self._on_filter_change = on_filter_change
@@ -287,7 +302,10 @@ class RegistersUpdater(LoopListener):
                 ui.button(
                     icon='close', on_click=lambda: self._input.set_value('')
                 ).props('flat round dense shrink-0')
-                copy_button = ui.button(icon='content_copy').props('flat round dense shrink-0').tooltip('Copy registers')
+                copy_button = ui.button(icon='content_copy').props(
+                    'flat round dense shrink-0 aria-label="Copy registers"',
+                )
+                copy_button.tooltip('Copy registers')
             self._error = ui.label('invalid pattern').classes('text-red-600 w-full').set_visibility(False)
         # Browser sanitization strips the pencil buttons. _render escapes all register text.
         self._registers_element = ui.html(sanitize=False).classes(
@@ -302,14 +320,56 @@ class RegistersUpdater(LoopListener):
         )
         self._write_dialog = ui.dialog().props('persistent')
         self._session.add_cleanup(self._delete_write_dialog)
-        copy_button.on('click', js_handler=f'''() => {{
-            const rows = document.getElementById('c{self._registers_element.id}').children;
-            const text = Array.from(rows, row => row.lastElementChild.textContent).join('\u005c\u005cn');
-            navigator.clipboard?.writeText(text);
+        copy_button.on('click', self._report_copy_result, js_handler=rf'''async () => {{
+            const registers = getHtmlElement({self._registers_element.id});
+            if (!registers?.children.length) {{
+                emit('empty');
+                return;
+            }}
+            const text = Array.from(registers.children, row => row.lastElementChild.textContent).join('\n');
+            if (navigator.clipboard?.writeText) {{
+                try {{
+                    await navigator.clipboard.writeText(text);
+                    emit('copied');
+                    return;
+                }} catch {{
+                    // Try copying the selected text when the Clipboard API is unavailable to this page.
+                }}
+            }}
+            const activeElement = document.activeElement;
+            const field = document.createElement('textarea');
+            field.value = text;
+            field.readOnly = true;
+            field.style.position = 'fixed';
+            field.style.left = '-9999px';
+            document.body.append(field);
+            let copied = false;
+            try {{
+                field.select();
+                copied = document.execCommand('copy');
+            }} catch {{
+                copied = false;
+            }} finally {{
+                field.remove();
+                activeElement?.focus({{preventScroll: true}});
+            }}
+            emit(copied ? 'copied' : 'failed');
         }}''')
         self._input.on_value_change(lambda event: self.set_filter(event.value))
         self.set_filter(initial_filter, initial=True)
         session.add_control_lock_listener(self._control_lock_changed)
+
+    @staticmethod
+    def _report_copy_result(event: events.GenericEventArguments) -> None:
+        """
+        Report the browser's clipboard result to the operator.
+        """
+        if event.args == 'copied':
+            ui.notify('Registers copied', type='positive')
+        elif event.args == 'empty':
+            ui.notify('No registers to copy')
+        elif event.args == 'failed':
+            ui.notify('Could not copy registers. Select the text and copy it manually.', type='warning')
 
     def _control_lock_changed(self, locked: bool) -> None:
         """
@@ -343,7 +403,7 @@ class RegistersUpdater(LoopListener):
             self._refresh_catalog()
         self._render()
         if not initial:
-            self._schedule_read()
+            self._schedule_read(reread_cached=False)
             if self._on_filter_change is not None:
                 self._on_filter_change(pattern)
 
@@ -374,7 +434,7 @@ class RegistersUpdater(LoopListener):
         self._pencil_tokens = tokens
         return True
 
-    def _schedule_read(self, *, reread_cached: bool = False) -> None:
+    def _schedule_read(self, *, reread_cached: bool) -> None:
         self._read_generation += 1
         if self._read_task is not None and not self._read_task.done():
             self._read_task.cancel()
@@ -382,7 +442,10 @@ class RegistersUpdater(LoopListener):
         self._read_task = task
         self._session.add_task(task)
 
-    async def _read_values(self, generation: int, *, reread_cached: bool = False) -> None:
+    async def _read_values(self, generation: int, *, reread_cached: bool) -> None:
+        """
+        Stream current readings and ignore results from superseded page requests.
+        """
         def is_active() -> bool:
             return not self._session.closed and generation == self._read_generation
 
@@ -427,6 +490,9 @@ class RegistersUpdater(LoopListener):
         return None
 
     def _render(self) -> None:
+        """
+        Render filtered catalogue entries with their latest readings and write controls.
+        """
         locked = self._session.controls_locked
         rows: list[str] = []
         for name, entry in self._entries.items():
@@ -507,6 +573,9 @@ class RegistersUpdater(LoopListener):
                 dialog.value = False
 
         def validate() -> RegisterValue | None:
+            """
+            Convert the dialog input to a typed value and validate it against the catalogue entry.
+            """
             try:
                 if isinstance(value_input, ui.radio):
                     selected = value_input.value
@@ -585,9 +654,9 @@ class RegistersUpdater(LoopListener):
                     refresh_task = task
                     self._session.add_task(task)
                 elif not self._session.closed:
-                    self._session.refresh(self)
+                    _ = self._session.refresh(self)  # intentional unawaited coroutine
             except Exception:
-                LOGGER.exception('Failed to write register %s', name)
+                LOGGER.exception(f'Failed to write register {name}')
                 if dialog_is_current():
                     write_error.set_text('Write failed')
                     write_error.set_visibility(True)
@@ -595,7 +664,7 @@ class RegistersUpdater(LoopListener):
                 if dialog_is_current():
                     dialog.value = False
                 if not self._session.closed:
-                    self._session.refresh(self)
+                    _ = self._session.refresh(self)  # intentional unawaited coroutine
             finally:
                 writing = False
                 if dialog_is_current():
@@ -604,7 +673,7 @@ class RegistersUpdater(LoopListener):
                     validate()
 
         dialog.clear()
-        with dialog, ui.card().classes('w-full').style('max-width: 520px'):
+        with dialog, ui.card().classes('w-full').style('max-width: 520px') as card:
             ui.label('Write register').classes('text-h6')
             ui.label(name).classes('font-mono break-all')
             ui.label(f'Type: {register_type.__name__}')
@@ -618,6 +687,7 @@ class RegistersUpdater(LoopListener):
             if enumeration is None and register_type is not bool:
                 initial = '' if current is None else str(current)
                 value_input = ui.input('Value', value=initial).props('outlined autofocus').classes('w-full')
+                value_input.on('focus.once', js_handler='event => event.target.select()')
             else:
                 options = dict(enumerate(choice_labels))
                 disabled_choices: list[int] = []
@@ -640,6 +710,16 @@ class RegistersUpdater(LoopListener):
             with ui.row().classes('w-full justify-end'):
                 cancel_button = ui.button('Cancel', on_click=cancel).props('flat')
                 write_button = ui.button('Write', on_click=write)
+        card.on('keydown.enter', js_handler=f'''event => {{
+            if (event.isComposing || event.repeat || event.defaultPrevented || event.target.closest('button, [role="button"]')) {{
+                return;
+            }}
+            const write = getHtmlElement({write_button.id});
+            if (write && !write.disabled) {{
+                event.preventDefault();
+                write.click();
+            }}
+        }}''')
         value_input.on_value_change(lambda: validate())
         validate()
         dialog.open()
@@ -657,7 +737,7 @@ async def _fetch_price_forecast() -> Sequence[Price]:
     )
 
 
-class PriceForecastUpdater(LoopListener):
+class PriceForecastUpdater(ChangeListener):
     """
     Render a price forecast table with demand-window row highlighting.
 
@@ -667,7 +747,7 @@ class PriceForecastUpdater(LoopListener):
     def __init__(self, element: ui.element) -> None:
         super().__init__()
         self._prev: Sequence[Price] | None = None
-        self._prev_demand_window: tuple[datetime, datetime] | None = None
+        self._prev_demand_window: PossibleDemandWindow = None
         self._element = element
 
     @final
@@ -682,8 +762,11 @@ class PriceForecastUpdater(LoopListener):
             self._prev = price_forecast
             self._prev_demand_window = demand_window
 
-    def _update(self, price_forecast: Sequence[Price], demand_window: tuple[datetime, datetime] | None) -> None:
+    def _update(self, price_forecast: Sequence[Price], demand_window: PossibleDemandWindow) -> None:
 
+        """
+        Render forecast prices and distinguish intervals in the demand window.
+        """
         def _is_demand_window(_price: Price) -> bool:
             if demand_window is None:
                 return False
@@ -737,7 +820,7 @@ class PriceForecastUpdater(LoopListener):
                             ui.label(f'{price.renewables:.1f}{Units.PERCENT}').classes('price-number')
 
 
-class SolarForecastUpdater(LoopListener):
+class SolarForecastUpdater(ChangeListener):
     """
     Render a selected day's solar forecast and estimated generation.
 
@@ -788,6 +871,9 @@ class SolarForecastUpdater(LoopListener):
             ui.label('loading solar forecast...').classes('text-center italic')
 
     def _update(self, solar_forecast: DailySolarForecast) -> None:
+        """
+        Render solar forecast intervals and identify the current interval.
+        """
         _now = now()
 
         def _forecast_for_now(_forecast: SolarForecast) -> bool:
@@ -856,7 +942,29 @@ class SolarForecastUpdater(LoopListener):
                                 ).classes('solar-number')
 
 
-class ChartUpdater(LoopListener):
+class ConnectionUpdater(ChangeListener):
+    """
+    Render current delegate slot state and database connection information.
+    """
+
+    def __init__(self, element: ui.code, session: PageSession) -> None:
+        self._element = element
+        self._session = session
+
+    async def update(self) -> None:
+        """
+        Read current connection state after a slot or database availability notification.
+        """
+        slots = await control_loop.get_delegate_slot_snapshot()
+        database = self._session.database_service
+        connection_info: JSONDict = {
+            **slots,
+            'database': database.connection_info() if database is not None else {'connection': 'disconnected'},
+        }
+        self._element.set_content(render_json(connection_info, float_format='.2f', units=CONNECTION_UNITS))
+
+
+class ChartUpdater(ChangeListener):
     """
     Fetch and display charts for the selected day.
 
@@ -864,14 +972,18 @@ class ChartUpdater(LoopListener):
     """
 
     def __init__(self, element: ui.element, session: PageSession) -> None:
+        """
+        Bind chart refresh and navigation state to the current page session.
+        """
         super().__init__()
         self._session = session
         self._prev: DailySolarForecast | None = None
-        self._day: date = date.today()
+        self._day: date | None = None
         self._day_revision = 0
 
         with element:
             self._loading = ui.label('loading graphs...').classes('text-center italic').set_visibility(True)
+            self._history_unavailable = ui.label('History is unavailable').set_visibility(False)
             self._graphs = ui.element('div').set_visibility(False)
 
             with self._graphs:
@@ -883,8 +995,6 @@ class ChartUpdater(LoopListener):
                 self._energy_chart = EnergyChart(
                     session.colours, session.graph_series.get('Energy'), self._legend_changed,
                 )
-
-        self._session.refresh(self)
 
     async def _legend_changed(self, chart: str, selected: dict[str, bool]) -> None:
         """
@@ -906,7 +1016,7 @@ class ChartUpdater(LoopListener):
             self._energy_chart.set_selected_series(selected)
 
     @property
-    def day(self) -> date:
+    def day(self) -> date | None:
         return self._day
 
     def set_day(self, day: date) -> None:
@@ -923,6 +1033,8 @@ class ChartUpdater(LoopListener):
 
     @final
     async def update(self) -> None:
+        if self._day is None:
+            return
         revision = self._day_revision
         graph_interpolator = await self._get_data()
         if revision == self._day_revision:
@@ -930,8 +1042,9 @@ class ChartUpdater(LoopListener):
 
     async def _get_data(self) -> GraphingInterpolator:
         day = self._day
+        assert day is not None
         async with asyncio.TaskGroup() as group:
-            measurements = group.create_task(control_loop.solala_database_measurements(day))
+            measurements = group.create_task(self._session.measurements(day))
             prices = group.create_task(_fetch_price_forecast())
             demand_window = group.create_task(control_loop.get_demand_window(day))
             solar_forecast = group.create_task(control_loop.get_solar_forecast(day))
@@ -945,6 +1058,12 @@ class ChartUpdater(LoopListener):
 
     def _update(self, graph_interpolator: GraphingInterpolator) -> None:
         self._loading.set_visibility(False)
+        database_service = self._session.database_service
+        history_available = database_service is not None and database_service.available
+        self._history_unavailable.set_visibility(not history_available)
+        if not history_available:
+            self._graphs.set_visibility(False)
+            return
         self._charge_chart.update(graph_interpolator)
         self._price_chart.update(graph_interpolator)
         self._power_chart.update(graph_interpolator)

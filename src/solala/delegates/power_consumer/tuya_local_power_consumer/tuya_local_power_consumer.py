@@ -1,3 +1,7 @@
+"""
+Manage LAN status reads and switching for a Tuya consumer.
+"""
+
 import asyncio
 import math
 from functools import partial
@@ -75,9 +79,11 @@ class TuyaLocalPowerConsumer(PowerConsumer):
         self._register_bank: RegisterBank | None = None
         self._register_bank_lock = asyncio.Lock()
 
-    def _request(self, switch: bool | None = None) -> JSONDict:
+    def _request(self, switch: bool | None) -> JSONDict:
         """
         Perform a blocking LAN operation and close the socket afterwards.
+
+        Supply None to read status, or a boolean to set the switch.
         """
         device = tinytuya.OutletDevice(self._device_id, self._host, self._local_key)
         device.set_version(self._version)
@@ -98,7 +104,7 @@ class TuyaLocalPowerConsumer(PowerConsumer):
         finally:
             device.close()
 
-    async def _request_async(self, switch: bool | None = None) -> JSONDict:
+    async def _request_async(self, switch: bool | None) -> JSONDict:
         """
         Keep the device lock until the blocking request finishes, even if cancelled.
         """
@@ -125,7 +131,7 @@ class TuyaLocalPowerConsumer(PowerConsumer):
             return result
 
     async def _read_status(self) -> JSONDict:
-        response = await self._request_async()
+        response = await self._request_async(None)
         dps = response.get('dps')
         if not isinstance(dps, dict):
             raise ConnectionError('Tuya LAN status response has no DPS dictionary')
@@ -154,6 +160,9 @@ class TuyaLocalPowerConsumer(PowerConsumer):
                 await self._cache.invalidate()
 
     async def get_registers(self) -> RegisterBank:
+        """
+        Discover local data-point registers and cache the resulting bank for this connection.
+        """
         async with self._register_bank_lock:
             bank = self._register_bank
             if bank is None:

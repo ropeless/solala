@@ -1,3 +1,7 @@
+"""
+Exercise refresh scheduling, expiry, and request sharing in lifecycle caches.
+"""
+
 import asyncio
 import unittest
 from unittest.mock import Mock, patch
@@ -29,7 +33,7 @@ class LifecycleCacheCallTestCase(unittest.IsolatedAsyncioTestCase):
         self.calls = 0
         self.results = []
 
-    def make_cache(self, *, default=None, has_default=True) -> LifecycleCache[int]:
+    def make_cache(self, *, default: int | None = None, has_default: bool = True) -> LifecycleCache[int]:
         async def wrapped():
             self.calls += 1
             return self.results.pop(0)
@@ -485,7 +489,7 @@ class LifecycleCacheCallTestCase(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(asyncio.CancelledError):
                 await callers[0]
             self.assertEqual(self.calls, 1)
-            self.assertIsNotNone(cache._task)
+            assert cache._task is not None
             self.assertFalse(cache._task.done())
         finally:
             release.set()
@@ -515,11 +519,12 @@ class LifecycleCacheCallTestCase(unittest.IsolatedAsyncioTestCase):
             caller.cancel()
             with self.assertRaises(asyncio.CancelledError):
                 await caller
-            self.assertIsNotNone(cache._task)
-            self.assertFalse(cache._task.done())
+            task = cache._task
+            assert task is not None
+            self.assertFalse(task.done())
         finally:
             release.set()
-        await asyncio.wait_for(cache._task, timeout=1)
+        await asyncio.wait_for(task, timeout=1)
         await asyncio.sleep(0)
         self.assertIsNone(cache._task)
         self.assertEqual(cache._state, LifecycleState.VALID)
@@ -602,7 +607,6 @@ class LifecycleCacheCallTestCase(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(cache.timestamp, 100.0)
                 self.assertEqual(cache._invalid_timestamp, 100.0)
                 self.assertIs(cache._cache, NO_VALUE)
-
 
     async def test_invalidate_resets_cache_without_active_refresh(self) -> None:
         self.results = [valid(12), valid(42)]
@@ -700,7 +704,6 @@ class LifecycleCacheCallTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertIs(cache.state, LifecycleState.VALID)
         self.assertEqual(self.calls, 2)
 
-
     async def test_valid_expires_at_overrides_old_expiry(self) -> None:
         from datetime import UTC, datetime
 
@@ -760,7 +763,6 @@ class LifecycleCacheCallTestCase(unittest.IsolatedAsyncioTestCase):
             await old_caller
         self.assertEqual(cache._cache, 42)
         self.assertEqual(self.calls, 2)
-
 
     async def test_invalidate_ignores_exception_from_obsolete_refresh(self) -> None:
         started = asyncio.Event()

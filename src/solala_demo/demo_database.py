@@ -1,10 +1,13 @@
+"""
+Demonstrate reading and writing Solala measurements in a configured database.
+"""
+
 import asyncio
 import json
 import selectors
 from datetime import datetime
 
 from solala.utils.local_config_help import config
-from solala.control.control_mode import BatteryMode, BatteryPolicy, InverterMode, InverterPolicy
 from solala.database.measurement import Measurement
 from solala.database.solala_database import SolalaDatabase
 from solala.database.solala_database_connections import SolalaDatabaseConnections
@@ -41,10 +44,10 @@ async def insert_measurement(db: SolalaDatabase) -> None:
         accumulated_battery_energy_charge=890,
         accumulated_battery_energy_discharge=901,
 
-        battery_mode=BatteryMode.ENABLE,
-        battery_policy=BatteryPolicy.MANUAL,
-        inverter_mode=InverterMode.ENABLE,
-        inverter_policy=InverterPolicy.MANUAL,
+        battery_mode='ENABLE',
+        battery_policy='MANUAL',
+        inverter_mode='ENABLE',
+        inverter_policy='MANUAL',
 
         forecast_irradiance=543,
         forecast_temperature=432,
@@ -78,7 +81,7 @@ async def main() -> None:
                 print('No measurement in database')
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     asyncio.run(
         main(),
         loop_factory=(lambda: asyncio.SelectorEventLoop(selectors.SelectSelector())),

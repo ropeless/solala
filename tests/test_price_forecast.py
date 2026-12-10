@@ -1,14 +1,16 @@
-import importlib
+"""
+Verify forecast values and pricing cache behavior.
+"""
+
 import logging
 import unittest
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 
-from solala.logger import LOGGER
+from solala.control import control_loop
 from solala.delegates.power_pricer.price import Price
+from solala.logger import LOGGER
 from solala.utils.lifecycle_cache import ErrorReturn, ObjectReturn
-
-control_loop = importlib.import_module('solala.control.control_loop')
 
 
 class PriceForecastTestCase(unittest.IsolatedAsyncioTestCase):
@@ -29,7 +31,7 @@ class PriceForecastTestCase(unittest.IsolatedAsyncioTestCase):
         self.state_patch.start()
         self.addCleanup(self.state_patch.stop)
         self.pricer = AsyncMock()
-        self.state.connections.pricer = self.pricer
+        self.state.connections.pricer_slot.set_occupant(self.state.manage_pricer(self.pricer))
 
     async def test_empty_forecast_returns_error(self) -> None:
         self.pricer.get_price_forecast.return_value = []

@@ -1,3 +1,7 @@
+"""
+Enforce lock acquisition order for reentrant asyncio locks.
+"""
+
 import asyncio
 from typing import Any
 from weakref import WeakKeyDictionary

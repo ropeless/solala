@@ -1,3 +1,7 @@
+"""
+Run a Solala server backed by dummy delegates.
+"""
+
 from datetime import time
 
 from solala.constants import Constants
@@ -8,7 +12,10 @@ from solala.utils.local_config_help import config
 from solala_demo.log import configure_logger
 
 
-def main():
+def main() -> None:
+    """
+    Run the Solala demo with dummy delegates.
+    """
     configure_logger(level=config.APP_LOG_LEVEL)
 
     # Optional initial control loop parameters.

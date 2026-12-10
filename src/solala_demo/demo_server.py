@@ -1,13 +1,21 @@
+"""
+Run the Solala demo with locally configured services and delegates.
+"""
+
 from solala.constants import Constants
+from solala.database.config import DatabaseConnection
 from solala.server import server
 from solala.settings import Settings, ModbusControllerConnection, AmberPricerConnection, \
-    TeslaWallConnectorConnection, OpenMeteoConnection, DatabaseConnection, TuyaCloudConnection, TuyaLocalConnection, \
+    TeslaWallConnectorConnection, OpenMeteoConnection, TuyaCloudConnection, TuyaLocalConnection, \
     MatterConnection, ConsumerConnection
 from solala.utils.local_config_help import config
 from solala_demo.log import configure_logger
 
 
 def main() -> None:
+    """
+    Run the Solala demo with the configured delegates and database.
+    """
     configure_logger(level=config.APP_LOG_LEVEL)
 
     settings = Settings(
@@ -24,22 +32,12 @@ def main() -> None:
             inverter_limit=config.INVERTER_LIMIT,
             inverter_efficiency=config.INVERTER_EFFICIENCY,
         ),
-        database=DatabaseConnection(
-            role=config.DATABASE_APP_ROLE,
-            password=config.DATABASE_APP_PASSWORD,
-            host=config.DATABASE_HOST,
-            port=config.DATABASE_PORT,
-            database_name=config.DATABASE_NAME,
-        ),
-
-        # inverter_mode=InverterMode.ENABLE,
-        # inverter_policy=InverterPolicy.NEG_FEED_IN_ZERO_EXPORT,
+        # inverter_portfolio={'type': 'standard', 'selected': 'NEG_FEED_IN_ZERO_EXPORT'},
         # disable_export_price_threshold=10,
         # enable_export_price_threshold=20,
-        # battery_mode=BatteryMode.DISABLE,
+        # battery_portfolio={'type': 'standard', 'selected': 'MANUAL(DISABLE)'},
 
-        # battery_mode=BatteryMode.ENABLE,
-        # battery_policy=BatteryPolicy.CHEAP_CHARGE,
+        # battery_portfolio={'type': 'standard', 'selected': 'CHEAP_CHARGE'},
         # start_charge_price_threshold = 1,
         # stop_charge_price_threshold = 2,
     )
@@ -52,12 +50,22 @@ def main() -> None:
         settings_path=config.SETTINGS_PATH,
         settings=settings,
         force_settings=config.FORCE_SETTINGS,
+        database=DatabaseConnection(
+            role=config.DATABASE_APP_ROLE,
+            password=config.DATABASE_APP_PASSWORD,
+            host=config.DATABASE_HOST,
+            port=config.DATABASE_PORT,
+            database_name=config.DATABASE_NAME,
+        ),
         database_write=config.DATABASE_WRITE,
         solala_storage_secret=config.SOLALA_STORAGE_SECRET,
     )
 
 
 def configure_demo_consumers() -> dict[str, ConsumerConnection]:
+    """
+    Build connection settings for the consumers enabled in local configuration.
+    """
     consumers: dict[str, ConsumerConnection] = {}
 
     # Tesla Wall Connector (tesla_charger)

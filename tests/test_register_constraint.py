@@ -1,3 +1,7 @@
+"""
+Verify typed and enumerated register value constraints.
+"""
+
 import unittest
 
 from solala.registers.register import WritableRegister

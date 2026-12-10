@@ -1,3 +1,7 @@
+"""
+Define theme colours and convert them for CSS and chart rendering.
+"""
+
 from dataclasses import dataclass
 
 from nicegui import ui

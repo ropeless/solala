@@ -1,3 +1,7 @@
+"""
+Demonstrate the control package's power controller interface.
+"""
+
 import asyncio
 import json
 from contextlib import AsyncExitStack
@@ -17,6 +21,9 @@ METER_INVERTER_DEVICE_ID = 200
 
 
 async def main() -> None:
+    """
+    Exercise the configured sample controller operations.
+    """
     configure_logger()
     master = ModbusConnection(AsyncModbusTcpClient(config.MASTER_INVERTER_ADDR))
     slave = ModbusConnection(AsyncModbusTcpClient(config.SLAVE_INVERTER_ADDR))

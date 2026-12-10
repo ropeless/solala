@@ -1,3 +1,7 @@
+"""
+Demonstrate a consumer failure while the server is running.
+"""
+
 from solala.delegates.power_consumer.dummy_power_consumer.dummy_power_consumer import (
     FailureLocation,
 )

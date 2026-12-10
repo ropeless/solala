@@ -1,3 +1,7 @@
+"""
+Verify register discovery and bank identities for consumer delegates.
+"""
+
 import asyncio
 import unittest
 from unittest.mock import patch

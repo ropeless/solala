@@ -1,3 +1,7 @@
+"""
+Compose dummy server demos that exercise configured delegate failures.
+"""
+
 from datetime import time
 
 from solala.constants import Constants

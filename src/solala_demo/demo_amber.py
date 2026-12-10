@@ -1,3 +1,7 @@
+"""
+Demonstrate current pricing and forecast reads from Amber.
+"""
+
 import asyncio
 from pprint import pprint
 
@@ -7,6 +11,9 @@ from solala.delegates.power_pricer.power_pricer import Price
 
 
 async def main() -> None:
+    """
+    Connect to Amber using local settings and print the available pricing data.
+    """
     async with AmberPowerPricer(config.AMBER_API_TOKEN, config.NMI) as amber:
         price: Price = await amber.get_price()
         pprint(price)

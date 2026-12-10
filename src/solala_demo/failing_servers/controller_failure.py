@@ -1,3 +1,7 @@
+"""
+Demonstrate a controller failure while the server is running.
+"""
+
 from solala.delegates.power_controller.dummy_power_controller.dummy_power_controller import (
     FailureLocation,
 )

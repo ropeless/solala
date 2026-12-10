@@ -1,3 +1,7 @@
+"""
+Expose controller power status through read-only registers.
+"""
+
 from collections.abc import Awaitable, Callable
 
 from solala.delegates.power_controller.power_status import PowerStatus

@@ -1,4 +1,22 @@
+"""
+Convert and display local dates, timestamps, and durations.
+"""
+
+from dataclasses import dataclass
 from datetime import datetime, date, time, UTC, tzinfo, timedelta
+
+
+@dataclass(frozen=True)
+class DateKey:
+    """
+    Immutable calendar date used as a key for daily forecast caches.
+    """
+    year: int
+    month: int
+    day: int
+
+    def __str__(self) -> str:
+        return f'{self.year:04d}-{self.month:02d}-{self.day:02d}'
 
 
 def local_time_zone() -> tzinfo:
@@ -68,6 +86,9 @@ def date_to_datetime(obj: date, tz: tzinfo | None = None) -> datetime:
 
 
 def render_timedelta(value: timedelta) -> str:
+    """
+    Render a duration as hours, minutes, and seconds for display.
+    """
     seconds_float: float = value.total_seconds()
     whole_seconds = int(seconds_float)
     hours, remainder = divmod(whole_seconds, 3600)

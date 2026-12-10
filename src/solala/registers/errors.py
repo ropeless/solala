@@ -1,5 +1,14 @@
-from solala.registers.register_constraint import RegisterConstraint
-from solala.registers.types import RegisterValue
+"""
+Describe validation, availability, and write failures for managed registers.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from solala.registers.register_constraint import RegisterConstraint
+    from solala.registers.types import RegisterType, RegisterValue
 
 
 class ReadOnlyError(AttributeError):
@@ -15,6 +24,25 @@ class RegisterValueUnavailable(RuntimeError):
     """
     Indicate that a register has no value available for this read.
     """
+
+
+class RegisterTypeError(TypeError):
+    """
+    Report a write value incompatible with the register's declared type.
+    """
+
+    def __init__(self, value: object, reg_type: RegisterType) -> None:
+        """
+        Keep the rejected value and the expected type with the error.
+
+        Args:
+            value: Value supplied for the register write.
+            reg_type: Type declared by the register.
+        """
+        self.value = value
+        self.reg_type = reg_type
+        message = f'Register value {value!r} is not of type {reg_type!r}'
+        super().__init__(message)
 
 
 class RegisterWriteError(RuntimeError):

@@ -1,3 +1,7 @@
+"""
+Read Tesla Wall Connector vitals, lifetime measurements, and diagnostic registers.
+"""
+
 import asyncio
 import math
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -39,7 +43,7 @@ class TeslaWallConnector(PowerConsumer):
             timeout: float = 5.0,
     ) -> None:
         """
-        Initialise the connection to a Tesla Wall Connector.
+        Store connection options for asynchronous preparation.
 
         Args:
             host: Hostname or IP address of the connector.
@@ -57,7 +61,10 @@ class TeslaWallConnector(PowerConsumer):
 
         # noinspection HttpUrlsUsage
         self._api = f'http://{host}/api/1/'
-        self._client = httpx.AsyncClient(timeout=timeout)
+        self._timeout = timeout
+        self._client: httpx.AsyncClient | None = None
+        self._client_lock = asyncio.Lock()
+        self._closed = False
         self._connection_info: dict[str, str | float] = {
             'connection': 'Tesla Wall Connector',
             'host': host,
@@ -76,7 +83,16 @@ class TeslaWallConnector(PowerConsumer):
         self._register_bank: RegisterBank | None = None
         self._register_bank_lock = asyncio.Lock()
 
+    async def prepare(self) -> None:
+        """
+        Create the HTTP client without loading certificate trust on the event loop.
+        """
+        await self._get_client()
+
     async def get_registers(self) -> RegisterBank:
+        """
+        Discover diagnostic registers and retain their instances for this charger connection.
+        """
         reg_bank = self._register_bank
         if reg_bank is None:
             async with self._register_bank_lock:
@@ -95,6 +111,9 @@ class TeslaWallConnector(PowerConsumer):
         return reg_bank
 
     async def get_status(self) -> ConsumerStatus:
+        """
+        Combine the charger vitals and available lifetime energy into consumer status.
+        """
         data: JSONDict = await self._vitals_cache()
         voltage: float = check_num(data['grid_v'])
         apparent_power = (
@@ -113,7 +132,7 @@ class TeslaWallConnector(PowerConsumer):
             lifetime = await self._lifetime_cache()
             accumulated_energy = check_non_negative(lifetime['energy_wh'])
         except Exception as err:
-            LOGGER.warning('Tesla Wall Connector lifetime energy unavailable: %r', err)
+            LOGGER.warning(f'Tesla Wall Connector lifetime energy unavailable: {err!r}')
 
         return ConsumerStatus(
             voltage=voltage,
@@ -127,7 +146,28 @@ class TeslaWallConnector(PowerConsumer):
         return self._connection_info
 
     async def close(self) -> None:
-        await self._client.aclose()
+        """
+        Prevent further HTTP use and release any client created during preparation.
+        """
+        async with self._client_lock:
+            self._closed = True
+            if self._client is not None:
+                await self._client.aclose()
+                self._client = None
+
+    async def _get_client(self) -> httpx.AsyncClient:
+        """
+        Share one HTTP client, preparing it on first use for standalone callers.
+        """
+        async with self._client_lock:
+            if self._closed:
+                raise RuntimeError('Tesla Wall Connector is closed')
+            client = self._client
+            if client is None:
+                trust_context = await asyncio.to_thread(httpx.create_ssl_context)
+                client = httpx.AsyncClient(verify=trust_context, timeout=self._timeout)
+                self._client = client
+            return client
 
     async def _get_switch(self) -> bool:
         return (await self.get_status()).on
@@ -203,8 +243,9 @@ class TeslaWallConnector(PowerConsumer):
         Raises:
             Exception: If the HTTP request or response processing fails.
         """
-        url = self._api + 'vitals'
-        response = await self._client.get(url)
+        url = f'{self._api}vitals'
+        client = await self._get_client()
+        response = await client.get(url)
         response.raise_for_status()
         return json_dict(response.json())
 
@@ -215,6 +256,7 @@ class TeslaWallConnector(PowerConsumer):
         Returns:
             The lifetime response as a JSON dictionary.
         """
-        response = await self._client.get(self._api + 'lifetime')
+        client = await self._get_client()
+        response = await client.get(f'{self._api}lifetime')
         response.raise_for_status()
         return json_dict(response.json())

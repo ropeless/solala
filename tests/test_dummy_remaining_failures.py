@@ -1,3 +1,7 @@
+"""
+Exercise failure injection for simulated pricing and controller operations.
+"""
+
 import unittest
 from datetime import date
 from unittest.mock import AsyncMock, patch
@@ -31,7 +35,8 @@ class DummyPricerFailureTestCase(unittest.IsolatedAsyncioTestCase):
     Verify simulated price failures and configuration persistence.
     """
 
-    async def test_no_failure(self) -> None:
+    @staticmethod
+    async def test_no_failure() -> None:
         pricer = DummyPowerPricer()
         await pricer.get_price()
         await pricer.get_price_forecast(1)
@@ -53,7 +58,8 @@ class DummyPricerFailureTestCase(unittest.IsolatedAsyncioTestCase):
             await pricer.get_price_forecast(1)
         await pricer.get_price()
 
-    async def test_demand_window_delay(self) -> None:
+    @staticmethod
+    async def test_demand_window_delay() -> None:
         pricer = DummyPowerPricer(failure=DummyPricerFailure(
             location=PricerLocation.get_demand_window, sleep=1.0,
         ))
@@ -74,9 +80,11 @@ class DummyPricerFailureTestCase(unittest.IsolatedAsyncioTestCase):
             exception=TimeoutError('simulated'),
         ))
         restored = DummyPricerConnection.model_validate_json(settings.model_dump_json())
-        self.assertEqual(restored.failure.location, PricerLocation.get_price)
-        self.assertEqual(restored.failure.probability, 0.25)
-        self.assertEqual(restored.failure.exception.args, ('simulated',))
+        failure = restored.failure
+        assert failure is not None and failure.exception is not None
+        self.assertEqual(failure.location, PricerLocation.get_price)
+        self.assertEqual(failure.probability, 0.25)
+        self.assertEqual(failure.exception.args, ('simulated',))
 
 
 class DummyControllerFailureTestCase(unittest.IsolatedAsyncioTestCase):
@@ -84,7 +92,8 @@ class DummyControllerFailureTestCase(unittest.IsolatedAsyncioTestCase):
     Verify simulated controller failures and configuration persistence.
     """
 
-    async def test_no_failure(self) -> None:
+    @staticmethod
+    async def test_no_failure() -> None:
         controller = make_controller()
         await controller.get_status()
         await controller.get_registers()
@@ -107,7 +116,8 @@ class DummyControllerFailureTestCase(unittest.IsolatedAsyncioTestCase):
             await controller.force_charge()
         self.assertEqual(controller.battery_mode, initial_mode)
 
-    async def test_get_registers_delay(self) -> None:
+    @staticmethod
+    async def test_get_registers_delay() -> None:
         controller = make_controller(DummyControllerFailure(
             location=ControllerLocation.get_registers, sleep=1.0,
         ))
@@ -130,13 +140,15 @@ class DummyControllerFailureTestCase(unittest.IsolatedAsyncioTestCase):
             exception=RuntimeError('simulated'),
         ))
         restored = DummyControllerConnection.model_validate_json(settings.model_dump_json())
-        self.assertEqual(restored.failure.location, ControllerLocation.zero_export)
-        self.assertEqual(restored.failure.probability, 0.5)
-        self.assertIs(type(restored.failure.exception), RuntimeError)
+        failure = restored.failure
+        assert failure is not None
+        self.assertEqual(failure.location, ControllerLocation.zero_export)
+        self.assertEqual(failure.probability, 0.5)
+        self.assertIs(type(failure.exception), RuntimeError)
 
     async def test_invalid_location(self) -> None:
         with self.assertRaises(ValidationError):
-            DummyControllerFailure(location='unknown', exception=RuntimeError('simulated'))
+            DummyControllerFailure.model_validate({'location': 'unknown', 'exception': RuntimeError('simulated')})
 
 
 if __name__ == '__main__':

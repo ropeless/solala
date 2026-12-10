@@ -1,61 +1,28 @@
+"""
+Represent Solala's active battery and inverter settings for the runtime and UI.
+"""
+
 import copy
 from dataclasses import dataclass
-from enum import Enum, auto
 from typing import Self
 
 from solala.constants import DEFAULT_DISABLE_FEED_IN_PRICE_THRESHOLD, DEFAULT_ENABLE_FEED_IN_PRICE_THRESHOLD, \
     DEFAULT_START_CHARGE_PRICE_THRESHOLD, DEFAULT_STOP_CHARGE_PRICE_THRESHOLD, DEFAULT_FIXED_LIMIT_PCT
+from solala.modes.modes import BatteryMode, FixedLimitInverterMode, InverterMode
 from solala.utils.json_extras import JSONDict
-
-
-class BatteryMode(Enum):
-    """
-    Operating modes requested for the battery.
-    """
-    UNKNOWN = auto()  # The battery has not been configured by the control loop yet
-    ENABLE = auto()  # The battery is configured for normal operation, charge and discharge
-    DISABLE = auto()  # The battery is logically disconnected, no charge or discharge
-    FORCE_CHARGE = auto()  # The battery is configured to force charge to its maximum charge
-    FORCE_DISCHARGE = auto()  # The battery is configured to force discharge to its minimum charge
-    CHARGE_ONLY = auto()  # Allow the battery to charge but not discharge
-    DISCHARGE_ONLY = auto()  # Allow the battery to discharge but not charge
-
-
-class InverterMode(Enum):
-    """
-    Operating modes requested for the inverter.
-    """
-    UNKNOWN = auto()  # The inverter has not been configured by the control loop yet
-    ENABLE = auto()  # The inverter is configured for normal operation for grid import and export
-    DISABLE = auto()  # The inverter is configured to not produce power
-    FIXED_LIMIT = auto()  # Cap inverter output at a fixed percentage of rated power
-    ZERO_EXPORT = auto()  # The inverter is controlled to minimise export to the grid
-
-
-class BatteryPolicy(Enum):
-    """
-    Policies for selecting the battery mode automatically or manually.
-    """
-    MANUAL = auto()
-    CHEAP_CHARGE = auto()  # set battery mode to FORCE_CHARGE if power buy price is low
-
-
-class InverterPolicy(Enum):
-    """
-    Policies for selecting the inverter mode automatically or manually.
-    """
-    MANUAL = auto()
-    NEG_FEED_IN_ZERO_EXPORT = auto()  # set inverter mode to ZERO_EXPORT if feed-in price is negative
 
 
 @dataclass
 class ControlMode:
     """
-    Specify the operating modes, policies, and associated policy parameters.
+    Carry operating modes, policies, and associated policy parameters.
+
+    Configuration and policy evaluation use the requested modes. Completed
+    command and operator status snapshots use the believed modes.
 
     Attributes:
-        battery_mode: Requested battery operating mode.
-        inverter_mode: Requested inverter operating mode.
+        battery_mode: Battery operating mode in this snapshot.
+        inverter_mode: Inverter operating mode in this snapshot.
         battery_policy: Policy governing automatic battery mode selection.
         inverter_policy: Policy governing automatic inverter mode selection.
         fixed_limit_pct: Fixed inverter output limit as a percentage of rated power.
@@ -64,10 +31,10 @@ class ControlMode:
         start_charge_price_threshold: Buy price below which forced charging starts.
         stop_charge_price_threshold: Buy price above which forced charging stops.
     """
-    battery_mode: BatteryMode = BatteryMode.UNKNOWN
-    inverter_mode: InverterMode = InverterMode.UNKNOWN
-    battery_policy: BatteryPolicy = BatteryPolicy.MANUAL
-    inverter_policy: InverterPolicy = InverterPolicy.MANUAL
+    battery_mode: BatteryMode | None = None
+    inverter_mode: InverterMode | None = None
+    battery_policy: str = 'IDLE'
+    inverter_policy: str = 'IDLE'
 
     # Mode and policy parameters
     fixed_limit_pct: float = DEFAULT_FIXED_LIMIT_PCT
@@ -82,16 +49,16 @@ class ControlMode:
 
         Returns:
             A dictionary containing separate battery and inverter settings,
-            with modes and policies represented by their enum names and mode
-            and policy parameters grouped under 'parameter'.
+            with mode descriptions and portfolio keys. Configured parameters
+            are grouped under 'parameter'.
         """
         battery: JSONDict = {
-            'mode': self.battery_mode.name,
-            'policy': self.battery_policy.name,
+            'policy': self.battery_policy,
+            'mode': format_mode(self.battery_mode),
         }
         inverter: JSONDict = {
-            'mode': self.inverter_mode.name,
-            'policy': self.inverter_policy.name,
+            'policy': self.inverter_policy,
+            'mode': format_mode(self.inverter_mode),
         }
         parameter: JSONDict = {
             'fixed_limit_pct': self.fixed_limit_pct,
@@ -108,3 +75,21 @@ class ControlMode:
 
     def copy(self) -> Self:
         return copy.copy(self)
+
+
+def mode_name(mode: BatteryMode | InverterMode | None) -> str:
+    """
+    Return the mode label used in measurement rows.
+    """
+    return 'UNKNOWN' if mode is None else mode.command.name
+
+
+def format_mode(mode: BatteryMode | InverterMode | None) -> str:
+    """
+    Format the mode for operator display, including any parameters it carries.
+    """
+    name = mode_name(mode)
+    if isinstance(mode, FixedLimitInverterMode):
+        limit = str(mode.limit_pct).removesuffix('.0')
+        return f'{name}({limit})'
+    return name

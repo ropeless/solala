@@ -1,3 +1,7 @@
+"""
+Exercise register reads and writes through the GUI updater.
+"""
+
 import asyncio
 import re
 import unittest
@@ -45,7 +49,12 @@ class _Register(Register):
 
 
 class _WritableRegister(WritableRegister):
-    def __init__(self, constraints: tuple[RegisterConstraint, ...] = (PERCENTAGE,), *, reg_type: RegisterType = int) -> None:
+    def __init__(
+            self,
+            constraints: tuple[RegisterConstraint, ...] = (PERCENTAGE,),
+            *,
+            reg_type: RegisterType = int,
+    ) -> None:
         super().__init__(reg_type, constraints=constraints)
         self.value: RegisterValue = False if reg_type is bool else 10
         self.writes: list[RegisterValue] = []
@@ -65,10 +74,37 @@ class RegisterWriteDialogTestCase(unittest.IsolatedAsyncioTestCase):
         assert match is not None
         return events.GenericEventArguments(sender=sender, client=sender.client, args=match[1])
 
+    async def test_copy_button_reports_browser_clipboard_result(self) -> None:
+        # Provide feedback when copying succeeds, has no rows, or is blocked by the browser.
+        access = _managed_bank(RegisterBank({'limit': 10}))
+        session = MagicMock(closed=False, controls_locked=False)
+        with (
+            patch('solala.server.page_updaters.control_loop.get_register_bank_access', return_value=access),
+            patch('solala.server.page_updaters.control_loop.request_consumer_register_discovery'),
+            patch('solala.server.page_updaters.ui.notify') as notify,
+            Client(ui.page('/register-copy-test')) as client,
+        ):
+            self.addCleanup(client.delete)
+            RegistersUpdater(session)
+            button = next(
+                element for element in client.elements.values() if element._props.get('aria-label') == 'Copy registers'
+            )
+            listener = next(iter(button._event_listeners))
+            button._handle_event({'listener_id': listener, 'args': 'copied'})
+            notify.assert_called_once_with('Registers copied', type='positive')
+
+            notify.reset_mock()
+            button._handle_event({'listener_id': listener, 'args': 'empty'})
+            notify.assert_called_once_with('No registers to copy')
+
+            notify.reset_mock()
+            button._handle_event({'listener_id': listener, 'args': 'failed'})
+            notify.assert_called_once_with(
+                'Could not copy registers. Select the text and copy it manually.', type='warning',
+            )
+
     async def test_session_cleanup_skips_dialog_deleted_with_client(self) -> None:
-        """
-        Leave the dialog alone when NiceGUI has already removed it with the client.
-        """
+        # Leave the dialog alone when NiceGUI has already removed it with the client.
         access = _managed_bank(RegisterBank({}))
         session = PageSession(MagicMock(), AsyncMock())
         self.addAsyncCleanup(session.close)
@@ -99,7 +135,7 @@ class RegisterWriteDialogTestCase(unittest.IsolatedAsyncioTestCase):
             updater = RegistersUpdater(session)
             old_click = self._pencil_event(updater)
             self.assertEqual(old_click.args, '1')
-            await updater._read_values(0)
+            await updater._read_values(0, reread_cached=False)
             updater._refresh_catalog()
             updater._render()
             self.assertEqual(self._pencil_event(updater).args, old_click.args)
@@ -128,7 +164,7 @@ class RegisterWriteDialogTestCase(unittest.IsolatedAsyncioTestCase):
               Client(ui.page('/register-write-test')) as client):
             self.addCleanup(client.delete)
             updater = RegistersUpdater(session)
-            await updater._read_values(0)
+            await updater._read_values(0, reread_cached=False)
             rows = updater._registers_element
             self.assertIn('limit = 10', rows.content)
             self.assertIn('removed = 30', rows.content)
@@ -192,9 +228,7 @@ class RegisterWriteDialogTestCase(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(replacement.writes, [])
 
     async def test_control_lock_closes_dialog_and_blocks_queued_edit_actions(self) -> None:
-        """
-        Remove register editing on lock, including a click already queued for a dialog.
-        """
+        # Remove register editing on lock, including a click already queued for a dialog.
         register = _WritableRegister()
         access = _managed_bank(RegisterBank({'limit': register}))
         session = MagicMock(closed=False, controls_locked=True)
@@ -227,9 +261,7 @@ class RegisterWriteDialogTestCase(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(register.writes, [])
 
     async def test_disabled_controls_hide_slider_and_keep_registers_read_only(self) -> None:
-        """
-        Keep register writes disabled even if a control lock reports unlocked.
-        """
+        # Keep register writes disabled even if a control lock reports unlocked.
         access = _managed_bank(RegisterBank({'limit': _WritableRegister()}))
         lock = MagicMock(locked=False)
         session = PageSession(MagicMock(), AsyncMock(), control_lock=lock)
@@ -261,7 +293,7 @@ class RegisterWriteDialogTestCase(unittest.IsolatedAsyncioTestCase):
               Client(ui.page('/register-write-test')) as client):
             self.addCleanup(client.delete)
             updater = RegistersUpdater(session)
-            await updater._read_values(0)
+            await updater._read_values(0, reread_cached=False)
             updater._open_write_dialog(self._pencil_event(updater))
             dialog = updater._write_dialog
             radio = next(element for element in dialog.descendants() if isinstance(element, ui.radio))
@@ -306,7 +338,7 @@ class RegisterWriteDialogTestCase(unittest.IsolatedAsyncioTestCase):
               Client(ui.page('/register-write-test')) as client):
             self.addCleanup(client.delete)
             updater = RegistersUpdater(session)
-            await updater._read_values(0)
+            await updater._read_values(0, reread_cached=False)
             reading, = updater._readings.values()
             self.assertIs(reading.value, False)
             updater._open_write_dialog(self._pencil_event(updater))
@@ -362,7 +394,7 @@ class RegisterWriteDialogTestCase(unittest.IsolatedAsyncioTestCase):
             dialog.value = False
 
             register.value = 20.0
-            await updater._read_values(0)
+            await updater._read_values(0, reread_cached=False)
             updater._open_write_dialog(event)
             radio = next(element for element in dialog.descendants() if isinstance(element, ui.radio))
             write = next(element for element in dialog.descendants()
@@ -401,7 +433,7 @@ class RegisterWriteDialogTestCase(unittest.IsolatedAsyncioTestCase):
             self.addCleanup(client.delete)
             updater = RegistersUpdater(session)
             dialog = updater._write_dialog
-            await updater._read_values(0)
+            await updater._read_values(0, reread_cached=False)
             sender = updater._registers_element
             self.assertFalse(sender._props['sanitize'])
             self.assertEqual(sender.content.count('<button'), 1)
@@ -476,8 +508,9 @@ class RegistersUpdaterTestCase(unittest.IsolatedAsyncioTestCase):
         self.session.add_task.side_effect = self.tasks.append
         self.bank = {'first': _Register(1), 'second': _Register(2)}
         self.access = BankManager()
-        self.owner = self.access.open_connection()
-        self.access.publish(RegisterBank(self.bank), owners=dict.fromkeys(self.bank, self.owner))
+        self.owner = self.access.open_connection('power controller')
+        self.other_owner = self.access.open_connection('power consumer test')
+        self.access.publish(RegisterBank(self.bank), owners={'first': self.owner, 'second': self.other_owner})
         self.updater = object.__new__(RegistersUpdater)
         self.updater._session = self.session
         self.updater._access = self.access
@@ -502,11 +535,10 @@ class RegistersUpdaterTestCase(unittest.IsolatedAsyncioTestCase):
             await asyncio.gather(*self.tasks, return_exceptions=True)
         for register in self.bank.values():
             register.release.set()
-        await self.access.close_connection(self.owner, self._close_test_connection)
-
-    @staticmethod
-    async def _close_test_connection() -> None:
-        pass
+        for owner in (self.owner, self.other_owner):
+            owner.begin_drain()
+            await owner.wait_drained()
+            await owner.close()
 
     def _values(self) -> dict[str, RegisterValue | None]:
         return {name: reading.value for name, reading in self.updater._readings.items()}
@@ -626,7 +658,7 @@ class RegistersUpdaterTestCase(unittest.IsolatedAsyncioTestCase):
         self.updater.set_filter('first')
         await self.bank['first'].started.wait()
 
-        self.access.publish(RegisterBank({'first': _Register(5)}), owners={'first': self.owner})
+        self.access.publish(RegisterBank({'first': _Register(5)}), owners={'first': self.other_owner})
         await self.updater.update()
         await self._wait_for_read()
         self.assertEqual(self._values(), {'first': 5})
@@ -659,10 +691,14 @@ class RegistersUpdaterTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(logs.records[0].exc_info)
 
     async def test_pending_consumer_register_is_quiet_and_reads_after_refresh(self) -> None:
+        # Leave pending discovery quiet and show the register after refresh.
         published = asyncio.Event()
+        delegate = DummyPowerConsumer(power=120, current=1)
         consumer = PowerConsumerManager(
-            consumer=DummyPowerConsumer(power=120, current=1),
-            on_read_complete=lambda *_: published.set(),
+            consumer_name='meter',
+            consumer=delegate,
+            on_status_complete=lambda *_: published.set(),
+            on_registers_complete=lambda *_: None,
         )
         self.addAsyncCleanup(consumer.close)
         name = 'status/power/consumer/plug/power'
@@ -671,10 +707,10 @@ class RegistersUpdaterTestCase(unittest.IsolatedAsyncioTestCase):
         self.updater._refresh_catalog()
 
         with self.assertNoLogs('solala', level='DEBUG'):
-            await self.updater._read_values(0)
+            await self.updater._read_values(0, reread_cached=False)
             self.assertEqual(self._values(), {})
             await asyncio.wait_for(published.wait(), 1)
-            await self.updater._read_values(0)
+            await self.updater._read_values(0, reread_cached=False)
 
         self.assertEqual(self._values(), {name: 120})
 

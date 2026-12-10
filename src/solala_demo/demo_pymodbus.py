@@ -1,3 +1,7 @@
+"""
+Demonstrate direct requests with the pymodbus client.
+"""
+
 from pymodbus.client import ModbusTcpClient
 from pymodbus.pdu import ModbusPDU
 
@@ -5,6 +9,9 @@ from solala.utils.local_config_help import config
 
 
 def main() -> None:
+    """
+    Run the sample Modbus requests against the configured device.
+    """
     client = ModbusTcpClient(config.MASTER_INVERTER_ADDR)
     client.connect()
     print()

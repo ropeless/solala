@@ -1,3 +1,7 @@
+"""
+Validate values read from untyped external data.
+"""
+
 import math
 
 

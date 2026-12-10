@@ -1,3 +1,7 @@
+"""
+Demonstrate a controller that recovers from a simulated failure.
+"""
+
 from solala.delegates.power_controller.dummy_power_controller.dummy_power_controller import (
     FailureLocation,
 )

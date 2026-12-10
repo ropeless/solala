@@ -1,3 +1,7 @@
+"""
+Verify signed and unsigned Modbus integer range checks.
+"""
+
 import unittest
 
 from solala.delegates.power_controller.modbus_power_controller.modbus_register_access import check_valid_int
@@ -5,7 +9,7 @@ from solala.delegates.power_controller.modbus_power_controller.modbus_register_a
 
 class MyTestCase(unittest.TestCase):
 
-    def test_uint16(self):
+    def test_uint16(self) -> None:
         count = 1
         signed = False
 
@@ -19,7 +23,7 @@ class MyTestCase(unittest.TestCase):
         with self.assertRaises(ValueError):
             check_valid_int(65536, count, signed)
 
-    def test_int16(self):
+    def test_int16(self) -> None:
         count = 1
         signed = True
 

@@ -1,3 +1,7 @@
+"""
+Describe weather conditions reported in solar forecast intervals.
+"""
+
 from enum import Enum, auto
 
 

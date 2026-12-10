@@ -1,10 +1,13 @@
-"""Tests for the TinyTuya LAN power consumer."""
+"""
+Tests for the TinyTuya LAN power consumer.
+"""
 
 import asyncio
 import unittest
 from unittest.mock import MagicMock, patch
 
 from solala.delegates.power_consumer.tuya_local_power_consumer.tuya_local_power_consumer import TuyaLocalPowerConsumer
+from solala.utils.json_extras import JSONDict
 
 
 class TuyaLocalPowerConsumerTestCase(unittest.IsolatedAsyncioTestCase):
@@ -87,7 +90,7 @@ class TuyaLocalPowerConsumerTestCase(unittest.IsolatedAsyncioTestCase):
         finish = asyncio.Event()
         calls = 0
 
-        async def delayed_request(function, switch=None):
+        async def delayed_request(_function: object, _switch: bool | None) -> JSONDict:
             nonlocal calls
             calls += 1
             started.set()
@@ -115,7 +118,7 @@ class TuyaLocalPowerConsumerTestCase(unittest.IsolatedAsyncioTestCase):
         finish = asyncio.Event()
         calls = 0
 
-        async def delayed_request(function, switch=None):
+        async def delayed_request(_function: object, _switch: bool | None) -> JSONDict:
             nonlocal calls
             calls += 1
             started.set()
@@ -126,12 +129,12 @@ class TuyaLocalPowerConsumerTestCase(unittest.IsolatedAsyncioTestCase):
                 'solala.delegates.power_consumer.tuya_local_power_consumer.tuya_local_power_consumer.asyncio.to_thread',
                 side_effect=delayed_request,
         ):
-            first = asyncio.create_task(self.consumer._request_async())
+            first = asyncio.create_task(self.consumer._request_async(None))
             await started.wait()
             first.cancel()
             await asyncio.sleep(0)
             first.cancel()
-            second = asyncio.create_task(self.consumer._request_async())
+            second = asyncio.create_task(self.consumer._request_async(None))
             await asyncio.sleep(0)
             self.assertFalse(first.done())
             self.assertEqual(calls, 1)
@@ -148,10 +151,10 @@ class TuyaLocalPowerConsumerTestCase(unittest.IsolatedAsyncioTestCase):
         loop = asyncio.get_running_loop()
         previous_handler = loop.get_exception_handler()
 
-        def handle_exception(_loop, context: dict[str, object]) -> None:
+        def handle_exception(_loop: asyncio.AbstractEventLoop, context: dict[str, object]) -> None:
             errors.append(context)
 
-        async def failed_request(function, switch=None):
+        async def failed_request(_function: object, _switch: bool | None) -> JSONDict:
             started.set()
             await finish.wait()
             raise ConnectionError('Tuya LAN operation failed')
@@ -162,7 +165,7 @@ class TuyaLocalPowerConsumerTestCase(unittest.IsolatedAsyncioTestCase):
                     'solala.delegates.power_consumer.tuya_local_power_consumer.tuya_local_power_consumer.asyncio.to_thread',
                     side_effect=failed_request,
             ):
-                task = asyncio.create_task(self.consumer._request_async())
+                task = asyncio.create_task(self.consumer._request_async(None))
                 await started.wait()
                 task.cancel()
                 await asyncio.sleep(0)
@@ -180,7 +183,7 @@ class TuyaLocalPowerConsumerTestCase(unittest.IsolatedAsyncioTestCase):
         finish = asyncio.Event()
         calls: list[bool | None] = []
 
-        async def delayed_request(function, switch=None):
+        async def delayed_request(_function: object, switch: bool | None) -> JSONDict:
             calls.append(switch)
             if len(calls) == 1:
                 started.set()

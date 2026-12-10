@@ -1,3 +1,7 @@
+"""
+Verify configured failures in the simulated consumer.
+"""
+
 import unittest
 from unittest.mock import AsyncMock, patch
 
@@ -14,7 +18,8 @@ class DummyConsumerFailureTestCase(unittest.IsolatedAsyncioTestCase):
     Verify simulated consumer faults and settings serialization.
     """
 
-    async def test_no_failure(self) -> None:
+    @staticmethod
+    async def test_no_failure() -> None:
         consumer = DummyPowerConsumer()
         await consumer.get_status()
         await consumer.get_registers()
@@ -51,7 +56,8 @@ class DummyConsumerFailureTestCase(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(RuntimeError, 'simulated'):
             consumer.get_connection_info()
 
-    async def test_async_delay(self) -> None:
+    @staticmethod
+    async def test_async_delay() -> None:
         consumer = DummyPowerConsumer(
             failure=DummyConsumerFailure(
                 location=FailureLocation.get_status,
@@ -85,13 +91,15 @@ class DummyConsumerFailureTestCase(unittest.IsolatedAsyncioTestCase):
             ),
         )
         restored = DummyConsumerConnection.model_validate_json(settings.model_dump_json())
-        self.assertEqual(restored.failure.location, FailureLocation.get_status)
-        self.assertEqual(restored.failure.probability, 0.25)
-        self.assertEqual(restored.failure.exception.args, ('simulated',))
+        failure = restored.failure
+        assert failure is not None and failure.exception is not None
+        self.assertEqual(failure.location, FailureLocation.get_status)
+        self.assertEqual(failure.probability, 0.25)
+        self.assertEqual(failure.exception.args, ('simulated',))
 
     async def test_invalid_location(self) -> None:
         with self.assertRaises(ValidationError):
-            DummyConsumerFailure(location='unknown', exception=RuntimeError('simulated'))
+            DummyConsumerFailure.model_validate({'location': 'unknown', 'exception': RuntimeError('simulated')})
 
 
 if __name__ == '__main__':

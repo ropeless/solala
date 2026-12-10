@@ -2,6 +2,10 @@
 # sample values for your installation. The demos also read operating system
 # environment variables when a setting is absent from local_config.py.
 
+"""
+Show example local settings for Solala's delegates and database.
+"""
+
 APP_NAME_POSTFIX = ' ***DEMO***'
 
 # ============================== Delegates
@@ -12,7 +16,7 @@ SLAVE_INVERTER_ADDR = '192.168.0.201'
 AMBER_API_TOKEN = 'psk_k56thisisnotarealapitokenlm5t0adf0f'
 NMI = '4109999999'
 
-# Open-Metio config
+# Open-Meteo configuration
 LATITUDE = -33.72
 LONGITUDE = 151.08
 PANEL_ORIENTATION = 0
@@ -59,10 +63,11 @@ SERVER_HOST = 'localhost'
 SERVER_PORT = 8080
 SOLALA_STORAGE_SECRET = 'some-large-random-string'  # e.g. use `openssl rand -hex 32` to generate one
 
+# Replace this sample path with an output directory for your installation.
 OUT = '/users/demo_user/output'
-HISTORY_FILE = OUT + '/history.csv'
-SETTINGS_PATH = OUT + '/settings.json'
-DUMMY_SETTINGS_PATH = OUT + '/settings_dummy.json'
+HISTORY_FILE = f'{OUT}/history.csv'
+SETTINGS_PATH = f'{OUT}/settings.json'
+DUMMY_SETTINGS_PATH = f'{OUT}/settings_dummy.json'
 
 DATABASE_ADMIN_PASSWORD = 'YOUR_PASSWORD'
 DATABASE_APP_PASSWORD = 'YOUR_PASSWORD'
@@ -71,8 +76,10 @@ DATABASE_PORT = 5432
 DATABASE_ADMIN_ROLE = 'postgres'
 DATABASE_APP_ROLE = 'solala'
 DATABASE_NAME = 'solala'
+# Controls measurement history writes independently of settings persistence.
 DATABASE_WRITE = False
 
+# Set to True to use the demo's supplied settings ahead of a saved snapshot.
 FORCE_SETTINGS: bool = False
 DEMO_LOG_FORMAT: str = '%(asctime)s %(levelname)s: %(name)s %(message)s'
 APP_LOG_LEVEL = 'INFO'

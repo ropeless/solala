@@ -1,3 +1,7 @@
+"""
+Exercise GUI session, tab, control button, and chart lifecycles.
+"""
+
 import asyncio
 import unittest
 from collections.abc import Callable
@@ -7,14 +11,18 @@ from unittest.mock import AsyncMock, MagicMock, call, patch
 
 from nicegui import Client, core, ui
 
+from solala.constants import Constants
+from solala.control import control_loop
 from solala.control.control_settings import ControlSettings, ControlUpdate
-from solala.control.control_mode import BatteryMode, ControlMode, InverterMode, InverterPolicy
-from solala.control.loop_listener import LoopListener
+from solala.control.control_mode import ControlMode
+from solala.database.database_service import DatabaseService
+from solala.modes.modes import BatteryCommand, FixedLimitInverterMode, InverterCommand, SimpleInverterMode
 from solala.delegates.power_pricer.price import Price
 from solala.server.control_lock import ControlLock
 from solala.server.css_colours import Colours
 from solala.server.day_navigator import DayNavigator
-from solala.server.graphs import PowerChart, EnergyChart
+from solala.server.graph_interpolator import GraphingInterpolator
+from solala.server.graphs import PowerChart, EnergyChart, PriceChart
 from solala.server.page_session import PageSession
 from solala.server.page_updaters import (
     BatteryButtonUpdater, ChartUpdater, InverterButtonUpdater, PriceForecastUpdater,
@@ -22,7 +30,12 @@ from solala.server.page_updaters import (
 )
 from solala.server.server_gui import TabSelector, root_page
 from solala.server.ui_state import UIState, UIStateStorage
-from solala.utils.json_extras import JSONValue
+from solala.utils.change_listener import ChangeListener
+from solala.utils.json_extras import JSONDict, JSONValue
+
+# Exercise the tab builders with a session and without a browser connection.
+# noinspection PyProtectedMember
+from solala.server.server_gui import _build_connection_page, _build_graphs_page, _build_registers_page
 
 
 def _test_colours() -> Colours:
@@ -60,9 +73,8 @@ class TabSelectorTestCase(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.selector.close_active_session)
 
     async def test_control_lock_deadline_and_state_follow_the_gui_session(self) -> None:
-        """
-        Carry an unlock across tabs, enforce a renewed deadline, and start other sessions locked.
-        """
+        # Carry an unlock across tabs, enforce a renewed deadline, and start other sessions locked.
+        control_lock_timeout = Constants.CONTROL_LOCK_TIMEOUT.total_seconds()
         with patch('solala.server.control_lock.asyncio') as clock:
             loop = clock.get_running_loop.return_value
             loop.time.return_value = 100.0
@@ -74,7 +86,7 @@ class TabSelectorTestCase(unittest.IsolatedAsyncioTestCase):
             registers.set_controls_locked(False)
             self.assertFalse(self.state.controls_locked)
             initial_timer = loop.call_at.return_value
-            self.assertEqual(loop.call_at.call_args.args[0], 160.0)
+            self.assertEqual(loop.call_at.call_args.args[0], 100.0 + control_lock_timeout)
 
             loop.time.return_value = 120.0
             await self.selector.select_tab('Graphs')
@@ -85,7 +97,7 @@ class TabSelectorTestCase(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(graphs.accept_control_action())
             initial_timer.cancel.assert_called_once_with()
             deadline, expire = loop.call_at.call_args.args
-            self.assertEqual(deadline, 180.0)
+            self.assertEqual(deadline, 120.0 + control_lock_timeout)
 
             with patch('solala.server.server_gui.ui'):
                 second = TabSelector(_test_colours(), MagicMock(), MagicMock(), self.storage)
@@ -300,9 +312,7 @@ class RootPageLifecycleTestCase(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0)
 
     async def test_socket_disconnect_preserves_session_and_alarm(self) -> None:
-        """
-        Keep the same page live when its browser socket can still reconnect.
-        """
+        # Keep the same page live when its browser socket can still reconnect.
         for handler in self.client.disconnect_handlers:
             self.client.safe_invoke(handler)
         await asyncio.sleep(0)
@@ -312,10 +322,8 @@ class RootPageLifecycleTestCase(unittest.IsolatedAsyncioTestCase):
         self.alarm.close.assert_not_called()
 
     async def test_client_deletion_closes_session_before_queued_refresh(self) -> None:
-        """
-        Discard queued refreshes and release the page after NiceGUI deletes it.
-        """
-        listener = MagicMock(spec=LoopListener)
+        # Discard queued refreshes and release the page after NiceGUI deletes it.
+        listener = MagicMock(spec=ChangeListener)
         cleanup = asyncio.Event()
         self.session.add_cleanup(cleanup.set)
         refresh = self.session.refresh(listener)
@@ -331,9 +339,7 @@ class RootPageLifecycleTestCase(unittest.IsolatedAsyncioTestCase):
         self.storage.save.assert_not_awaited()
 
     async def test_deleted_client_does_not_build_tab_after_state_save(self) -> None:
-        """
-        Stop a tab switch if client deletion happens while its state is being saved.
-        """
+        # Stop a tab switch if client deletion happens while its state is being saved.
         started = asyncio.Event()
         release = asyncio.Event()
 
@@ -354,9 +360,7 @@ class RootPageLifecycleTestCase(unittest.IsolatedAsyncioTestCase):
         self.handle_exception.assert_not_called()
 
     async def test_client_deletion_cancels_ready_tab_build(self) -> None:
-        """
-        Cancel an in-flight build even when its next step is already queued.
-        """
+        # Cancel an in-flight build even when its next step is already queued.
         started = asyncio.Event()
         resume = asyncio.Event()
         render = MagicMock()
@@ -390,7 +394,7 @@ class ControlButtonTestCase(unittest.IsolatedAsyncioTestCase):
         session = PageSession(_test_colours(), AsyncMock(), control_lock=lock)
         self.addAsyncCleanup(session.close)
         button = MagicMock()
-        BatteryButtonUpdater({BatteryMode.DISABLE: button}, {}, session)
+        BatteryButtonUpdater({BatteryCommand.DISABLE: button}, {}, session)
         click = button.on_click.call_args.args[0]
         controls = MagicMock(spec=ControlSettings)
 
@@ -408,11 +412,11 @@ class ControlButtonTestCase(unittest.IsolatedAsyncioTestCase):
         session = PageSession(_test_colours(), AsyncMock(), control_lock=lock)
         self.addAsyncCleanup(session.close)
         button = MagicMock()
-        InverterButtonUpdater({InverterMode.FIXED_LIMIT: button}, {}, session)
+        InverterButtonUpdater({InverterCommand.FIXED_LIMIT: button}, {}, session)
         click = button.on_click.call_args.args[0]
         controls = MagicMock(spec=ControlSettings)
 
-        async def request(_mode: InverterMode) -> None:
+        async def request(_mode: InverterCommand) -> None:
             session.stop()
 
         controls.request_inverter_mode.side_effect = request
@@ -420,7 +424,7 @@ class ControlButtonTestCase(unittest.IsolatedAsyncioTestCase):
         with patch('solala.server.page_updaters.control_loop.get_control_settings', return_value=controls):
             await click()
 
-        controls.request_inverter_mode.assert_awaited_once_with(InverterMode.FIXED_LIMIT)
+        controls.request_inverter_mode.assert_awaited_once_with(InverterCommand.FIXED_LIMIT)
         button.classes.assert_not_called()
 
     async def test_fixed_limit_button_selects_manual_mode(self) -> None:
@@ -437,29 +441,32 @@ class ControlButtonTestCase(unittest.IsolatedAsyncioTestCase):
         policy = MagicMock()
         policy.text = 'NEG FEED-IN ⇒ ZERO EXPORT'
         updater = InverterButtonUpdater(
-            {InverterMode.FIXED_LIMIT: fixed_limit, InverterMode.ZERO_EXPORT: zero_export},
-            {InverterPolicy.NEG_FEED_IN_ZERO_EXPORT: policy},
+            {InverterCommand.FIXED_LIMIT: fixed_limit, InverterCommand.ZERO_EXPORT: zero_export},
+            {'NEG_FEED_IN_ZERO_EXPORT': policy},
             session,
         )
         click = fixed_limit.on_click.call_args.args[0]
 
         controls = ControlSettings()
-        await controls.update(ControlUpdate(inverter_policy=InverterPolicy.NEG_FEED_IN_ZERO_EXPORT))
+        await controls.update(ControlUpdate(inverter_policy='NEG_FEED_IN_ZERO_EXPORT'))
         with patch('solala.server.page_updaters.control_loop.get_control_settings', return_value=controls):
             await click()
-            self.assertIs((await controls.snapshot()).inverter_policy, InverterPolicy.NEG_FEED_IN_ZERO_EXPORT)
+            self.assertEqual((await controls.snapshot()).inverter_policy, 'NEG_FEED_IN_ZERO_EXPORT')
             session.set_controls_locked(False)
             await click()
 
         requested = await controls.snapshot()
-        self.assertIs(requested.inverter_mode, InverterMode.FIXED_LIMIT)
-        self.assertIs(requested.inverter_policy, InverterPolicy.MANUAL)
+        self.assertEqual(requested.inverter_mode, FixedLimitInverterMode(limit_pct=10))
+        self.assertEqual(requested.inverter_policy, 'MANUAL(FIXED_LIMIT)')
         self.assertEqual(fixed_limit.classes.call_args.args[0], 'solala-button-selected')
         session.set_controls_locked(True)
         self.assertEqual(fixed_limit.classes.call_args.args[0], 'solala-button-locked-selected')
         session.set_controls_locked(False)
 
-        control = ControlMode(inverter_mode=InverterMode.FIXED_LIMIT, fixed_limit_pct=37.125)
+        control = ControlMode(
+            inverter_mode=FixedLimitInverterMode(limit_pct=37.125), inverter_policy='MANUAL(FIXED_LIMIT)',
+            fixed_limit_pct=37.125,
+        )
         status = control.to_json()
         parameter = status['parameter']
         assert isinstance(parameter, dict)
@@ -470,8 +477,8 @@ class ControlButtonTestCase(unittest.IsolatedAsyncioTestCase):
             fixed_limit.props.set_optional.assert_called_with('aria-label', 'FIXED LIMIT, selected')
             self.assertEqual(policy.classes.call_args.args[0], 'solala-button-unselected')
 
-            control.inverter_mode = InverterMode.ZERO_EXPORT
-            control.inverter_policy = InverterPolicy.NEG_FEED_IN_ZERO_EXPORT
+            control.inverter_mode = SimpleInverterMode(command=InverterCommand.ZERO_EXPORT)
+            control.inverter_policy = 'NEG_FEED_IN_ZERO_EXPORT'
             await updater.update()
             self.assertEqual(fixed_limit.classes.call_args.args[0], 'solala-button-unselected')
             self.assertEqual(zero_export.classes.call_args.args[0], 'solala-button-automatic')
@@ -479,12 +486,12 @@ class ControlButtonTestCase(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(policy.classes.call_args.args[0], 'solala-button-selected')
             policy.props.set_optional.assert_called_with('aria-label', 'NEG FEED-IN ⇒ ZERO EXPORT, selected')
 
-            control.inverter_policy = InverterPolicy.MANUAL
+            control.inverter_policy = 'MANUAL(FIXED_LIMIT)'
             await updater.update()
             zero_export.props.set_optional.assert_called_with('aria-label', 'ZERO EXPORT, selected')
             policy.props.set_optional.assert_called_with('aria-label', None)
 
-            control.inverter_mode = InverterMode.FIXED_LIMIT
+            control.inverter_mode = FixedLimitInverterMode(limit_pct=10)
             await updater.update()
             zero_export.props.set_optional.assert_called_with('aria-label', None)
 
@@ -573,16 +580,183 @@ class GraphLegendTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(chart.options['legend']['selected'],
                          {'Import': False})
 
+    def test_price_chart_renders_recorded_prices_without_a_forecast(self) -> None:
+        # Render recorded tariff series when no price forecast is available.
+        data = MagicMock(spec=GraphingInterpolator)
+        data.timestamps = [datetime(2026, 11, 26, 12, tzinfo=UTC)]
+        data.buy_price = [25.0]
+        data.feed_in_price = [5.0]
+        data.forecast_buy_price = []
+        data.forecast_feed_in_price = []
+        data.demand_window = None
+
+        with patch('solala.server.graphs.ui.echart', side_effect=_fake_echart):
+            price_chart = PriceChart(_test_colours())
+
+        price_chart.update(data)
+
+        self.assertEqual([series['data'] for series in price_chart.chart.options['series']], [[25.0], [5.0], [], []])
+
 
 class PageLifecycleTestCase(unittest.IsolatedAsyncioTestCase):
     """
     Ensure page-owned work is stopped before UI resources are discarded.
     """
 
+    async def test_registers_tab_subscribes_to_control_and_slot_changes_before_refreshing(self) -> None:
+        # Refresh the register rows after a slot change independently of control steps.
+        session = MagicMock(spec=PageSession)
+        session.register_filter = ''
+        session.on_register_filter_change = None
+        session.refresh = AsyncMock()
+        with patch('solala.server.server_gui.RegistersUpdater') as factory:
+            await _build_registers_page(ui.element('div'), session)
+        self.assertEqual(session.mock_calls, [
+            call.add_control_listener(factory.return_value),
+            call.add_slot_listener(factory.return_value),
+            call.refresh(factory.return_value),
+        ])
+
+    async def test_connection_tab_reads_latest_slot_state_after_notifications_during_first_read(self) -> None:
+        # Register first and coalesce changes that occur while the initial slot snapshot is being read.
+        client = Client(ui.page('/'))
+        session = PageSession(_test_colours(), AsyncMock())
+        self.addAsyncCleanup(session.close)
+        self.addCleanup(client.delete)
+        registration_started = asyncio.Event()
+        allow_registration = asyncio.Event()
+        reading = asyncio.Event()
+        release_read = asyncio.Event()
+        latest_displayed = asyncio.Event()
+        registered: list[ChangeListener] = []
+        displayed: list[str] = []
+        status = 'vacant'
+        reads = 0
+
+        async def register(listener: ChangeListener) -> None:
+            """
+            Delay completion of the slot listener registration until the test changes the slot.
+            """
+            registered.append(listener)
+            registration_started.set()
+            await allow_registration.wait()
+
+        async def unregister(listener: ChangeListener) -> None:
+            registered.remove(listener)
+
+        async def snapshot() -> JSONDict:
+            """
+            Hold the initial slot read open after capturing its state.
+            """
+            nonlocal reads
+            self.assertEqual(len(registered), 1)
+            reads += 1
+            captured = status
+            if reads == 1:
+                reading.set()
+                await release_read.wait()
+            return {'controller': {'state': captured}}
+
+        def display(content: str) -> None:
+            displayed.append(content)
+            if 'retiring' in content:
+                latest_displayed.set()
+
+        with (
+            client,
+            patch.object(control_loop, 'add_slot_listener', side_effect=register),
+            patch.object(control_loop, 'remove_slot_listener', side_effect=unregister),
+            patch.object(control_loop, 'get_delegate_slot_snapshot', side_effect=snapshot),
+            patch('nicegui.ui.code') as code,
+        ):
+            code.return_value.classes.return_value.set_content.side_effect = display
+            build = asyncio.create_task(_build_connection_page(ui.element('div'), session))
+            try:
+                await asyncio.wait_for(registration_started.wait(), 1)
+                status = 'available'
+                allow_registration.set()
+                await asyncio.wait_for(reading.wait(), 1)
+                status = 'retiring'
+                for _ in range(3):
+                    await registered[0].update()
+                release_read.set()
+                await asyncio.wait_for(latest_displayed.wait(), 1)
+                await build
+                self.assertEqual(reads, 2)
+                self.assertIn('available', displayed[0])
+                self.assertIn('retiring', displayed[-1])
+            finally:
+                allow_registration.set()
+                release_read.set()
+                await session.close()
+                await asyncio.gather(build, return_exceptions=True)
+        self.assertEqual(registered, [])
+
+    async def test_graphs_only_show_chart_panels_while_history_is_available(self) -> None:
+        # Show the history status while read admission is closed, including after withdrawal.
+        client = Client(ui.page('/'))
+        database = MagicMock(spec=DatabaseService)
+        data = MagicMock(spec=GraphingInterpolator)
+        session = PageSession(_test_colours(), AsyncMock(), database_service=database)
+        self.addCleanup(client.delete)
+        self.addAsyncCleanup(session.close)
+
+        with (
+            client,
+            patch('solala.server.page_updaters.ChargeChart'),
+            patch('solala.server.page_updaters.PriceChart'),
+            patch('solala.server.page_updaters.PowerChart'),
+            patch('solala.server.page_updaters.EnergyChart'),
+        ):
+            updater = ChartUpdater(ui.element('div'), session)
+            for available in (False, True, False):
+                with self.subTest(available=available):
+                    database.available = available
+                    updater._update(data)
+                    self.assertEqual(updater._graphs.visible, available)
+                    self.assertEqual(updater._history_unavailable.visible, not available)
+                    self.assertFalse(updater._loading.visible)
+
+    async def test_graphs_refreshes_when_read_only_history_becomes_available(self) -> None:
+        # Register each chart for both database signals before its first history request.
+        client = Client(ui.page('/'))
+        database = MagicMock(spec=DatabaseService)
+        database.available = False
+        selected = date(2026, 11, 26)
+        session = PageSession(_test_colours(), AsyncMock(), initial_day=selected, database_service=database)
+        self.addAsyncCleanup(session.close)
+        self.addCleanup(client.delete)
+        rendered: asyncio.Queue[tuple[date | None, bool]] = asyncio.Queue()
+
+        async def chart_data(_updater: ChartUpdater) -> MagicMock:
+            """
+            Verify both database listeners are registered before a slide reads history.
+            """
+            self.assertEqual(database.add_measurement_database_listener.await_count, 3)
+            self.assertEqual(database.add_database_availability_listener.await_count, 3)
+            return MagicMock()
+
+        def render(updater: ChartUpdater, _data: object) -> None:
+            rendered.put_nowait((updater.day, database.available))
+
+        with (
+            client,
+            patch('solala.server.graphs.ui.echart', side_effect=_fake_echart),
+            patch.object(DayNavigator, 'initialise_auto_height', new_callable=AsyncMock),
+            patch.object(ChartUpdater, '_get_data', autospec=True, side_effect=chart_data),
+            patch.object(ChartUpdater, '_update', autospec=True, side_effect=render),
+        ):
+            await _build_graphs_page(ui.element('div'), session)
+            before = [await asyncio.wait_for(rendered.get(), 1) for _ in range(3)]
+            self.assertIn((selected, False), before)
+            database.available = True
+            for registration in database.add_database_availability_listener.await_args_list:
+                await registration.args[0].update()
+            after = [await asyncio.wait_for(rendered.get(), 1) for _ in range(3)]
+            self.assertCountEqual(after, [(day, True) for day, _ in before])
+
     async def test_root_page_stops_if_client_is_deleted_while_loading_colours(self) -> None:
-        """
-        A deleted NiceGUI client resolves the browser colour query with no result.
-        """
+        # A deleted NiceGUI client resolves the browser colour query with no result.
         client = Client(ui.page('/'))
 
         async def load_colours(*_args: object, **_kwargs: object) -> None:
@@ -599,21 +773,15 @@ class PageLifecycleTestCase(unittest.IsolatedAsyncioTestCase):
         page_header.assert_not_called()
 
     async def test_failed_price_refresh_drains_sibling_before_pending_refresh(self) -> None:
-        """
-        Verify a failed price fetch drains the sibling read before retrying.
-        """
+        # Verify a failed price fetch drains the sibling read before retrying.
         await self._assert_price_refresh_drains_sibling(ValueError('fetch failed'))
 
     async def test_invalidated_price_refresh_drains_sibling_before_pending_refresh(self) -> None:
-        """
-        Verify an invalidated price forecast preserves the queued refresh.
-        """
+        # Verify an invalidated price forecast preserves the queued refresh.
         await self._assert_price_refresh_drains_sibling(asyncio.CancelledError())
 
     async def test_invalidated_status_price_read_preserves_pending_refresh(self) -> None:
-        """
-        Verify a status rerun waits for cancellation of the interrupted snapshot.
-        """
+        # Verify a status rerun waits for cancellation of the interrupted snapshot.
         session = PageSession(_test_colours(), AsyncMock())
         self.addAsyncCleanup(session.close)
         updater = StatusUpdater(MagicMock())
@@ -651,7 +819,7 @@ class PageLifecycleTestCase(unittest.IsolatedAsyncioTestCase):
             return price
 
         with (
-            patch('solala.control.control_loop.get_control_mode', return_value=ControlMode()),
+            patch('solala.control.control_loop.get_control_status', return_value=ControlMode()),
             patch('solala.control.control_loop.get_power_status', side_effect=get_power),
             patch('solala.control.control_loop.get_price_now', side_effect=get_price),
             patch('solala.control.control_loop.get_consumers_status', return_value={}),
@@ -735,9 +903,7 @@ class PageLifecycleTestCase(unittest.IsolatedAsyncioTestCase):
         render.assert_called_once_with([], None)
 
     async def test_price_forecast_retries_rendering_cached_data(self) -> None:
-        """
-        Verify a failed render retries with the same cached prices.
-        """
+        # Verify a failed render retries with the same cached prices.
         session = PageSession(_test_colours(), AsyncMock())
         updater = PriceForecastUpdater(MagicMock())
         forecast = [MagicMock()]
@@ -756,9 +922,7 @@ class PageLifecycleTestCase(unittest.IsolatedAsyncioTestCase):
         render.assert_called_with(forecast, None)
 
     async def test_price_forecast_redraws_when_only_demand_window_changes(self) -> None:
-        """
-        Verify demand highlights update while the forecast object stays the same.
-        """
+        # Verify demand highlights update while the forecast object stays the same.
         session = PageSession(_test_colours(), AsyncMock())
         self.addAsyncCleanup(session.close)
         updater = PriceForecastUpdater(MagicMock())
@@ -778,9 +942,7 @@ class PageLifecycleTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(render.call_args_list, [call(forecast, None), call(forecast, window), call(forecast, None)])
 
     async def test_solar_forecast_retries_rendering_cached_data(self) -> None:
-        """
-        Verify a failed render retries with the same cached solar forecast.
-        """
+        # Verify a failed render retries with the same cached solar forecast.
         session = PageSession(_test_colours(), AsyncMock())
         with patch.object(SolarForecastUpdater, '_show_loading'):
             updater = SolarForecastUpdater(MagicMock(), session)
@@ -799,9 +961,7 @@ class PageLifecycleTestCase(unittest.IsolatedAsyncioTestCase):
         render.assert_called_with(forecast)
 
     async def test_graph_discards_refresh_for_superseded_day(self) -> None:
-        """
-        Verify only the current date is rendered after an overlapping selection.
-        """
+        # Verify only the current date is rendered after an overlapping selection.
         first_day = date(2026, 11, 26)
         next_day = date(2026, 11, 27)
         started = asyncio.Event()
@@ -929,9 +1089,7 @@ class PageLifecycleTestCase(unittest.IsolatedAsyncioTestCase):
         save_day.assert_not_awaited()
 
     async def test_navigator_keeps_slides_aligned_while_first_save_waits(self) -> None:
-        """
-        Verify the carousel stays aligned across overlapping selections and saves.
-        """
+        # Verify the carousel stays aligned across overlapping selections and saves.
         today = date(2026, 11, 26)
         one_day = timedelta(days=1)
         tomorrow = today + one_day
@@ -991,9 +1149,7 @@ class PageLifecycleTestCase(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(assigned[navigator._right_slide()], final_day + one_day)
 
     async def test_navigator_date_jump_takes_precedence_over_pending_swipe(self) -> None:
-        """
-        Verify a pending swipe cannot move the carousel after a date jump.
-        """
+        # Verify a pending swipe cannot move the carousel after a date jump.
         selected_day = date(2026, 12, 10)
         navigator = DayNavigator.__new__(DayNavigator)
         navigator._day = date(2026, 11, 26)

@@ -1,3 +1,7 @@
+"""
+Define the controller's snapshot of power, battery, and grid measurements.
+"""
+
 from dataclasses import dataclass, asdict
 
 from solala.utils.json_extras import JSONDict

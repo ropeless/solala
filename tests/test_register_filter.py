@@ -1,3 +1,7 @@
+"""
+Verify parsing and matching of register filters.
+"""
+
 import unittest
 
 from solala.server.register_filter import compile_register_filter
@@ -29,8 +33,8 @@ class RegisterFilterTestCase(unittest.TestCase):
     def test_escaped_metacharacters(self) -> None:
         for character in '^$*?\\':
             with self.subTest(character=character):
-                matcher = compile_register_filter('\\' + character)
-                self.assertIsNotNone(matcher.match('prefix' + character + 'suffix'))
+                matcher = compile_register_filter(f'\\{character}')
+                self.assertIsNotNone(matcher.match(f'prefix{character}suffix'))
         self.assertIsNotNone(compile_register_filter('a.b').match('xa.by'))
         self.assertIsNone(compile_register_filter('a.b').match('xazby'))
 

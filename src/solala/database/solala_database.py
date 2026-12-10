@@ -1,3 +1,7 @@
+"""
+Read and persist Solala measurements through the database connection service.
+"""
+
 from collections.abc import Mapping, Sequence
 from datetime import date, datetime, time, timedelta
 from enum import Enum
@@ -17,7 +21,7 @@ type Row = dict[str, Any]
 
 class SolalaDatabase:
     """
-    Provide asynchronous access to Solala measurements and register history.
+    Provide asynchronous access to Solala measurements and stored register readings.
 
     The instance holds a database connection until it is transferred to its
     owner or released. Measurement model enum fields are stored by member name.

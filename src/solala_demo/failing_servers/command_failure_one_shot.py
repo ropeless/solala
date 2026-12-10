@@ -1,3 +1,7 @@
+"""
+Demonstrate a one-shot controller command failure in the GUI.
+"""
+
 from solala.delegates.power_controller.dummy_power_controller.dummy_power_controller import (
     FailureLocation,
 )
@@ -7,9 +11,10 @@ from solala_demo.failing_servers._common import run_failing_server
 
 def main() -> None:
     """
-    Demonstrate a one-shot battery command failure and WARNING alarm.
+    Demonstrate a one-shot battery command failure, retries, and recovery.
 
-    The GUI user should set the battery to DISABLE to initiate the failure.
+    Select DISABLE and watch the System Health occurrence count increase.
+    Select ENABLE to let a successful command clear the warning.
     """
     run_failing_server(
         'battery command timeout',

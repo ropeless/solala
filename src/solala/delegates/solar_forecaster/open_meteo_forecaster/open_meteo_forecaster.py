@@ -1,3 +1,8 @@
+"""
+Derive solar forecasts from weather data and the configured panel system.
+"""
+
+import asyncio
 from datetime import datetime, timezone, date, timedelta
 
 import httpx
@@ -9,7 +14,7 @@ from solala.delegates.solar_forecaster.weather_code import WeatherCode
 from solala.utils.time_extras import ensure_date
 from solala.utils.json_extras import JSONDict
 
-API_URL = "https://api.open-meteo.com/v1/forecast"
+API_URL = 'https://api.open-meteo.com/v1/forecast'
 
 
 class OpenMeteoForecaster(SolarForecaster):
@@ -32,7 +37,7 @@ class OpenMeteoForecaster(SolarForecaster):
             inverter_efficiency: float = DEFAULT_INVERTER_EFFICIENCY,
     ) -> None:
         """
-        Initialise an Open-Meteo solar forecaster.
+        Store the solar forecaster options for asynchronous preparation.
 
         Args:
             latitude: Latitude of the location in decimal degrees.
@@ -44,7 +49,9 @@ class OpenMeteoForecaster(SolarForecaster):
             inverter_limit: Maximum inverter AC output power in W.
             inverter_efficiency: Inverter efficiency as a fraction between 0 and 1.
         """
-        self._client = httpx.AsyncClient()
+        self._client: httpx.AsyncClient | None = None
+        self._client_lock = asyncio.Lock()
+        self._closed = False
         self._latitude = latitude
         self._longitude = longitude
         self._panel_orientation = panel_orientation
@@ -54,11 +61,20 @@ class OpenMeteoForecaster(SolarForecaster):
         self._inverter_efficiency = inverter_efficiency
         self._panel_temperature_coefficient = panel_temperature_coefficient
 
+    async def prepare(self) -> None:
+        """
+        Create the HTTP client without loading certificate trust on the event loop.
+        """
+        await self._get_client()
+
     async def get_forecast(self, day: date) -> DailySolarForecast:
         # Forecast data is requested from the Open-Meteo API using UTC
         # timestamps, which are converted to the local timezone before
         # selecting the requested day.
 
+        """
+        Fetch forecast data around the requested day and compute the panel output intervals.
+        """
         day: date = ensure_date(day)
         start_date = day - timedelta(days=1)
         end_date = day + timedelta(days=1)
@@ -73,15 +89,16 @@ class OpenMeteoForecaster(SolarForecaster):
                       'wind_speed_10m,'
                       'weather_code,'
                       'is_day',
-            "tilt": self._panel_tilt,
+            'tilt': self._panel_tilt,
             'azimuth': self._panel_orientation,
             'timezone': 'GMT',
-            "start_date": start_date.isoformat(),
-            "end_date": end_date.isoformat(),
+            'start_date': start_date.isoformat(),
+            'end_date': end_date.isoformat(),
             'wind_speed_unit': 'ms',
         }
 
-        response = await self._client.get(API_URL, params=params)
+        client = await self._get_client()
+        response = await client.get(API_URL, params=params)
         response.raise_for_status()
         data = response.json()
 
@@ -144,7 +161,14 @@ class OpenMeteoForecaster(SolarForecaster):
         }
 
     async def close(self) -> None:
-        await self._client.aclose()
+        """
+        Prevent further HTTP use and release any client created during preparation.
+        """
+        async with self._client_lock:
+            self._closed = True
+            if self._client is not None:
+                await self._client.aclose()
+                self._client = None
 
     def power(
             self,
@@ -184,6 +208,20 @@ class OpenMeteoForecaster(SolarForecaster):
         ac_watts = max(0.0, min(dc_watts * self._inverter_efficiency, self._inverter_limit))
 
         return ac_watts
+
+    async def _get_client(self) -> httpx.AsyncClient:
+        """
+        Share one HTTP client, preparing it on first use for standalone callers.
+        """
+        async with self._client_lock:
+            if self._closed:
+                raise RuntimeError('Open-Meteo solar forecaster is closed')
+            client = self._client
+            if client is None:
+                trust_context = await asyncio.to_thread(httpx.create_ssl_context)
+                client = httpx.AsyncClient(verify=trust_context)
+                self._client = client
+            return client
 
 
 def _weather(code: int, is_day: bool) -> WeatherCode:

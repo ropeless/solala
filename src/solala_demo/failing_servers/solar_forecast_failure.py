@@ -1,3 +1,7 @@
+"""
+Demonstrate a solar forecast failure in the GUI.
+"""
+
 from solala.delegates.solar_forecaster.dummy_solar_forecaster.dummy_solar_forecaster import (
     FailureLocation,
 )

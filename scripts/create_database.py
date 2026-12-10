@@ -1,3 +1,7 @@
+"""
+Create the configured Solala database and install its schema.
+"""
+
 from pathlib import Path
 from typing import cast, LiteralString
 
@@ -9,6 +13,9 @@ from solala.database.solala_database_connections import make_connection_string
 
 
 def create_database() -> None:
+    """
+    Create the configured application role and database with administrator access.
+    """
     admin_connection_str = make_connection_string(
         role=config.DATABASE_ADMIN_ROLE,
         password=config.DATABASE_ADMIN_PASSWORD,
@@ -52,6 +59,9 @@ def create_database() -> None:
 
 
 def create_schema() -> None:
+    """
+    Install the schema using the application database credentials.
+    """
     schema_path = Path(__file__).parent / 'schema.sql'
     schema = cast(LiteralString, schema_path.read_text(encoding='utf-8'))
 
@@ -70,6 +80,9 @@ def create_schema() -> None:
 
 
 def main() -> None:
+    """
+    Create the database and initialize its schema from local configuration.
+    """
     create_database()
     create_schema()
 

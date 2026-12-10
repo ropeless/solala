@@ -1,3 +1,7 @@
+"""
+Parse register searches into predicates used by the GUI.
+"""
+
 import re
 
 

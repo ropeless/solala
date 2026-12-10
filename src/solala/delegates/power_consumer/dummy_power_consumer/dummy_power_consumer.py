@@ -1,3 +1,7 @@
+"""
+Simulate a power consumer and configurable failure points.
+"""
+
 from enum import auto
 from time import monotonic
 

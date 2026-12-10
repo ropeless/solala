@@ -1,3 +1,7 @@
+"""
+Describe and validate the values a writable register accepts.
+"""
+
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import cast
@@ -75,7 +79,7 @@ def enum_ints(*choices: int) -> EnumeratedRegisterConstraint:
         raise ValueError('At least one integer choice is required')
     labels = tuple(str(choice) for choice in choices)
     return EnumeratedRegisterConstraint(
-        description=f'Allowed integers: {", ".join(labels)}',
+        description=f'Allowed integers: {', '.join(labels)}',
         accepts=lambda value: value in choices,
         supported_types=NUMERIC_REGISTER_TYPES,
         values=choices,

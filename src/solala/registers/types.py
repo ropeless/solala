@@ -1,3 +1,7 @@
+"""
+Resolve register types and validate reported or requested values.
+"""
+
 from collections.abc import Mapping
 
 type RegisterValue = str | int | float | bool

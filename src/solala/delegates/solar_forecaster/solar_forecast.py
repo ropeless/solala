@@ -1,3 +1,7 @@
+"""
+Represent solar forecast intervals and their daily collection.
+"""
+
 from dataclasses import dataclass
 from datetime import datetime
 from collections.abc import Iterator, Sequence

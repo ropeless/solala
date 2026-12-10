@@ -211,13 +211,13 @@ class Infographic:
             _to_pct(state_of_charge), x=right, y=state_of_charge_txt_y, font_size=font_sm, class_=class_text, **kwargs))
 
         buy_text = Text(
-            prefix + 'Buy: ', x=left, y=buy_txt_y, font_size=font_sm, class_=class_text, **kwargs)
-        buy_text.append(TSpan(buy_str + units, class_=buy_colour))
+            f'{prefix}Buy: ', x=left, y=buy_txt_y, font_size=font_sm, class_=class_text, **kwargs)
+        buy_text.append(TSpan(f'{buy_str}{units}', class_=buy_colour))
         canvas.append(buy_text)
 
         feed_in_text = Text(
-            prefix + 'Feed-in: ', x=left, y=feed_in_txt_y, font_size=font_sm, class_=class_text, **kwargs)
-        feed_in_text.append(TSpan(feed_in_str + units, class_=feed_in_colour))
+            f'{prefix}Feed-in: ', x=left, y=feed_in_txt_y, font_size=font_sm, class_=class_text, **kwargs)
+        feed_in_text.append(TSpan(f'{feed_in_str}{units}', class_=feed_in_colour))
         canvas.append(feed_in_text)
 
         if Constants.INFOGRAPHIC_INCLUDE_RENEWABLES:
@@ -393,6 +393,9 @@ class Inverter(Shape):
             y: float = 0,
             stroke_width: float = 3,
     ) -> None:
+        """
+        Build the inverter symbol at the requested position.
+        """
         super().__init__(x=x, y=y)
 
         color = 'var(--solala-inverter-color)'
@@ -403,20 +406,20 @@ class Inverter(Shape):
             0, -size,  # Bottom point
             -size, 0,  # Left point
             close=True,  # Connect the last point back to the first point
-            fill="none",
+            fill='none',
             stroke=color,  # Stroke the shape with colour
             stroke_width=stroke_width,
-            stroke_linejoin="round",
+            stroke_linejoin='round',
         )
 
         # 2. Corrected Sine Wave
         size -= stroke_width * 2
         wave = Path(
-            fill="none",
+            fill='none',
             stroke=color,
             stroke_width=stroke_width,
-            stroke_linejoin="round",
-            stroke_linecap="round",
+            stroke_linejoin='round',
+            stroke_linecap='round',
         )
         amp = size * 0.35
         wave.M(-size, 0)
@@ -447,6 +450,9 @@ class Battery(Shape):
             stroke_width: float = 5,
             state_of_charge: float = 100,
     ) -> None:
+        """
+        Build the battery symbol and its charge indicator at the requested size.
+        """
         super().__init__(x=x, y=y)
         s = size / 64
 
@@ -470,10 +476,10 @@ class Battery(Shape):
               f"L {46 * s},{12 * s} "
               f"L {46 * s},{52 * s} "
               f"L {18 * s},{52 * s} Z",
-            fill="none",
+            fill='none',
             stroke=color,
             stroke_width=stroke_width * s,
-            stroke_linejoin="round"
+            stroke_linejoin='round'
         ))
 
         # Positive terminal
@@ -485,7 +491,7 @@ class Battery(Shape):
             fill=color,
             stroke=color,
             stroke_width=stroke_width * s,
-            stroke_linejoin="round"
+            stroke_linejoin='round'
         ))
 
 
@@ -500,6 +506,9 @@ class Sun(Shape):
             x: float = 0,
             y: float = 0,
     ) -> None:
+        """
+        Build the solar symbol and scale its rays to the requested size.
+        """
         super().__init__(x=x, y=y, scale=size / 512)
         color = 'var(--solala-sun-color)'
 
@@ -528,6 +537,9 @@ class Grid(Shape):
             y: float = 0,
             stroke_width: float = 5,
     ) -> None:
+        """
+        Build and position the electrical grid symbol.
+        """
         super().__init__(x=x, y=y)
         s = size / 64
         color = 'var(--solala-grid-color)'
@@ -536,60 +548,60 @@ class Grid(Shape):
         self.append(Path(
             d=f"M {30 * s},{12 * s} "
               f"L {30 * s},{56 * s}",
-            fill="none",
+            fill='none',
             stroke=color,
             stroke_width=stroke_width * s,
-            stroke_linecap="round"
+            stroke_linecap='round'
         ))
 
         # Cross arm
         self.append(Path(
             d=f"M {14 * s},{18 * s} "
               f"L {46 * s},{18 * s}",
-            fill="none",
+            fill='none',
             stroke=color,
             stroke_width=stroke_width * s,
-            stroke_linecap="round"
+            stroke_linecap='round'
         ))
 
         # Left insulator
         self.append(Path(
             d=f"M {18 * s},{18 * s} "
               f"L {18 * s},{13 * s}",
-            fill="none",
+            fill='none',
             stroke=color,
             stroke_width=stroke_width * s,
-            stroke_linecap="round"
+            stroke_linecap='round'
         ))
 
         # Centre insulator
         self.append(Path(
             d=f"M {30 * s},{18 * s} "
               f"L {30 * s},{11 * s}",
-            fill="none",
+            fill='none',
             stroke=color,
             stroke_width=stroke_width * s,
-            stroke_linecap="round"
+            stroke_linecap='round'
         ))
 
         # Right insulator
         self.append(Path(
             d=f"M {42 * s},{18 * s} "
               f"L {42 * s},{13 * s}",
-            fill="none",
+            fill='none',
             stroke=color,
             stroke_width=stroke_width * s,
-            stroke_linecap="round"
+            stroke_linecap='round'
         ))
 
         # Ground
         self.append(Path(
             d=f"M {20 * s},{56 * s} "
               f"L {40 * s},{56 * s}",
-            fill="none",
+            fill='none',
             stroke=color,
             stroke_width=stroke_width * s,
-            stroke_linecap="round"
+            stroke_linecap='round'
         ))
 
 
@@ -607,6 +619,9 @@ class Chevron(Shape):
             rotate: float = 0,
             stroke_width: float = 5,
     ) -> None:
+        """
+        Build a directional flow marker at the requested position and rotation.
+        """
         super().__init__(x=x, y=y, rotate=rotate)
         color = 'var(--solala-flow-color)'
 
@@ -637,26 +652,26 @@ class Chevron(Shape):
                 d=f"M {start - w * l},{-w * l} "
                   f"L {start},0 "
                   f"L {start - w * l},{w * l}",
-                fill="none",
+                fill='none',
                 stroke=color,
                 stroke_width=stroke_width * l,
-                stroke_linecap="round"
+                stroke_linecap='round'
             ))
             self.append(Path(
                 d=f"M {mid - w * l},{-w * l} "
                   f"L {mid},0 "
                   f"L {mid - w * l},{w * l}",
-                fill="none",
+                fill='none',
                 stroke=color,
                 stroke_width=stroke_width * l,
-                stroke_linecap="round"
+                stroke_linecap='round'
             ))
             self.append(Path(
                 d=f"M {end - w * l},{-w * l} "
                   f"L {end},0 "
                   f"L {end - w * l},{w * l}",
-                fill="none",
+                fill='none',
                 stroke=color,
                 stroke_width=stroke_width * l,
-                stroke_linecap="round"
+                stroke_linecap='round'
             ))

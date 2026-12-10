@@ -1,3 +1,7 @@
+"""
+Verify rendering and conversion of JSON-compatible data.
+"""
+
 import unittest
 from typing import Any
 
@@ -99,7 +103,7 @@ class TestRenderJson(unittest.TestCase):
         self.check_render([], '[]')
 
     def test_integer_list(self) -> None:
-        self.check_render([1, 2], "[1, 2]")
+        self.check_render([1, 2], '[1, 2]')
 
     def test_mixed_list(self) -> None:
         self.check_render([1, 'hello', True, None], "[1, 'hello', true, none]")
@@ -130,10 +134,10 @@ class TestRenderJson(unittest.TestCase):
         self.check_render({'value': None}, '  value = none')
 
     def test_dictionary_list(self) -> None:
-        self.check_render({'a': [1, 2]}, "  a = [1, 2]")
+        self.check_render({'a': [1, 2]}, '  a = [1, 2]')
 
     def test_list_of_dictionaries(self) -> None:
-        self.check_render([{'a': 1}, {'b': 2}], "[\n  1:\n    a = 1\n  2:\n    b = 2\n]")
+        self.check_render([{'a': 1}, {'b': 2}], '[\n  1:\n    a = 1\n  2:\n    b = 2\n]')
 
     def test_key_underscores_removed(self) -> None:
         self.check_render({'solar_power': 1}, '  solar power = 1')
@@ -148,10 +152,10 @@ class TestRenderJson(unittest.TestCase):
         self.check_render({'solar_power': 1}, '  solar_power = 1', remove_key_underscores=False)
 
     def test_value_underscores_removed(self) -> None:
-        self.check_render('FORCE_CHARGE', "'FORCE CHARGE'")
+        self.check_render('FORCE_CHARGE', "'FORCE CHARGE'", remove_value_underscores=True)
 
     def test_value_underscores_preserved(self) -> None:
-        self.check_render('FORCE_CHARGE', "'FORCE_CHARGE'", remove_value_underscores=False)
+        self.check_render('FORCE_CHARGE', "'FORCE_CHARGE'")
 
     def test_numeric_unit(self) -> None:
         self.check_render({'power': 123}, '  power = 123 W', units={'power': ' W'})
@@ -180,10 +184,10 @@ class TestRenderJson(unittest.TestCase):
         self.check_render({'groups': [{'name': 'alpha', 'readings': [1, 2]}, {'name': 'beta', 'readings': [3, 4]}]}, "  groups = [\n    1:\n      name = 'alpha'\n      readings = [1, 2]\n    2:\n      name = 'beta'\n      readings = [3, 4]\n  ]")
 
     def test_deeply_nested_mixed_containers(self) -> None:
-        self.check_render({'a': [{'b': {'c': [1, {'d': None}]}}]}, "  a = [\n    1:\n      b:\n        c = [\n          1: 1\n          2:\n            d = none\n        ]\n  ]")
+        self.check_render({'a': [{'b': {'c': [1, {'d': None}]}}]}, '  a = [\n    1:\n      b:\n        c = [\n          1: 1\n          2:\n            d = none\n        ]\n  ]')
 
     def test_nested_containers_with_empty_list(self) -> None:
-        self.check_render([{'section': {'measurements': [{'power': 1.25, 'active': True}, {'power': 2.5, 'active': False}]}}, {'section': {'measurements': []}}], "[\n  1:\n    section:\n      measurements = [\n        1:\n          power = 1.2\n          active = true\n        2:\n          power = 2.5\n          active = false\n      ]\n  2:\n    section:\n      measurements = []\n]")
+        self.check_render([{'section': {'measurements': [{'power': 1.25, 'active': True}, {'power': 2.5, 'active': False}]}}, {'section': {'measurements': []}}], '[\n  1:\n    section:\n      measurements = [\n        1:\n          power = 1.2\n          active = true\n        2:\n          power = 2.5\n          active = false\n      ]\n  2:\n    section:\n      measurements = []\n]')
 
     def test_nested_units(self) -> None:
         self.check_render(
@@ -221,13 +225,13 @@ class TestRenderJson(unittest.TestCase):
         self.check_render((1, 'hello', True), "[1, 'hello', true]")
 
     def test_nested_tuple_like_list(self) -> None:
-        self.check_render({'values': (1, 2)}, "  values = [1, 2]")
+        self.check_render({'values': (1, 2)}, '  values = [1, 2]')
 
     def test_empty_dictionary_nested_in_dictionary(self) -> None:
         self.check_render({'empty': {}, 'value': 1}, '  value = 1')
 
     def test_empty_dictionary_nested_in_list(self) -> None:
-        self.check_render([{}, {'value': 1}], "[\n  2:\n    value = 1\n]")
+        self.check_render([{}, {'value': 1}], '[\n  2:\n    value = 1\n]')
 
     def test_empty_dictionary_omitted_but_empty_list_preserved(self) -> None:
         self.check_render({'empty_dict': {}, 'empty_list': []}, '  empty list = []')
@@ -246,7 +250,7 @@ class TestRenderJson(unittest.TestCase):
         self.check_render('café', r"'caf\u00e9'", ensure_ascii=True)
 
     def test_custom_indent(self) -> None:
-        self.check_render([1, 2], "[1, 2]", indent=4)
+        self.check_render([1, 2], '[1, 2]', indent=4)
 
     def test_string_with_colon(self) -> None:
         self.check_render('status: ready', "'status: ready'")
@@ -303,7 +307,7 @@ class TestRenderJson(unittest.TestCase):
         self.check_render('a\rb', r"'a\rb'")
 
     def test_string_with_colon_and_underscore(self) -> None:
-        self.check_render('FORCE_CHARGE: active', "'FORCE CHARGE: active'")
+        self.check_render('FORCE_CHARGE: active', "'FORCE_CHARGE: active'")
 
     def test_dictionary_key_with_dash(self) -> None:
         self.check_render({'grid-power': 123}, '  grid-power = 123')
@@ -355,7 +359,7 @@ class TestRenderJson(unittest.TestCase):
         self.check_render({'enabled': False}, '  enabled = false', units={'enabled': ' W'})
 
     def test_units_in_nested_list_dictionary(self) -> None:
-        self.check_render({'readings': [{'power': 12}, {'power': 34}]}, "  readings = [\n    1:\n      power = 12 W\n    2:\n      power = 34 W\n  ]", units={'power': ' W'})
+        self.check_render({'readings': [{'power': 12}, {'power': 34}]}, '  readings = [\n    1:\n      power = 12 W\n    2:\n      power = 34 W\n  ]', units={'power': ' W'})
 
     def test_units_on_nested_integral_float(self) -> None:
         self.check_render(
@@ -369,16 +373,16 @@ class TestRenderJson(unittest.TestCase):
         self.check_render({'empty': {}}, '')
 
     def test_empty_dictionaries_only_in_list(self) -> None:
-        self.check_render([{}, {}], "[\n]")
+        self.check_render([{}, {}], '[\n]')
 
     def test_empty_dictionary_in_tuple(self) -> None:
-        self.check_render(({}, {'power': 1}), "[\n  2:\n    power = 1\n]")
+        self.check_render(({}, {'power': 1}), '[\n  2:\n    power = 1\n]')
 
     def test_empty_tuple(self) -> None:
         self.check_render((), '[]')
 
     def test_nested_tuple_and_list(self) -> None:
-        self.check_render([(1, 2), [3, 4]], "[\n  1: [1, 2]\n  2: [3, 4]\n]")
+        self.check_render([(1, 2), [3, 4]], '[\n  1: [1, 2]\n  2: [3, 4]\n]')
 
     def test_float_exponent_preserved(self) -> None:
         self.check_render(1.234e20, '1.2e+20')
@@ -390,8 +394,7 @@ class TestRenderJson(unittest.TestCase):
         self.check_render(1000000.0, '1000000', float_format='.2f')
 
     def test_integral_float_in_list(self) -> None:
-        self.check_render([123.0, -123.0], "[123, -123]")
-
+        self.check_render([123.0, -123.0], '[123, -123]')
 
     def test_simple_list_nine_elements(self) -> None:
         self.check_render(list(range(1, 10)), '[1, 2, 3, 4, 5, 6, 7, 8, 9]')
@@ -480,4 +483,3 @@ class TestRenderJson(unittest.TestCase):
             ']',
             indent=4,
         )
-
