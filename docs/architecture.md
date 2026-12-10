@@ -240,6 +240,8 @@ Delegates give Solala a common interface to networked devices and services.
 The power controller provides battery and inverter telemetry, the power pricer
 provides current and forecast prices, the solar forecaster provides weather-based
 solar forecasts, and each named power consumer represents a monitored load.
+The Amber power pricer truncates API price interval boundaries to the minute
+before returning prices to Solala.
 The GUI draws on these sources for live status, forecasts, and register views.
 The database loop periodically records measurements in PostgreSQL when logging
 is enabled, and the GUI retrieves those measurements for historical views.
@@ -250,10 +252,12 @@ measurement inserts. The
 [planned Graphs tab](concrete-runtime-design.md#d08-database-service-and-presentation)
 uses a measurement database listener for inserts and a database availability
 listener for changes to read admission. Delegate status and register reads
-go through control. The measurement source gathers valid power and current
+go through control. The measurement source gathers power telemetry, current
 actual prices, completed command state and policies, and solar forecast data
-before reserving a PostgreSQL connection. If essential readings are unavailable,
-the recorder skips that sample and tries again at the next scheduled interval.
+before reserving a PostgreSQL connection. The recorder stores SQL NULL for an
+unavailable current actual price or solar forecast. If essential power telemetry
+is unavailable, the recorder skips the sample and tries again at the next
+scheduled interval.
 
 The health monitoring and master alarm boxes describe responsibilities. The
 master alarm is part of the GUI and uses active health issues and the age of the

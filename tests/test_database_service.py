@@ -3,6 +3,7 @@ Exercise database service requests and measurement collection.
 """
 
 import asyncio
+import math
 import unittest
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -11,20 +12,25 @@ from types import CoroutineType
 from typing import Any
 from unittest.mock import AsyncMock, Mock, create_autospec, patch
 
+from psycopg import AsyncConnection, AsyncCursor
 from pydantic import ValidationError
 
 from solala.database.config import DatabaseConnection
 from solala.database.measurement import Measurement
 from solala.database.measurement_source import collect_measurement
 from solala.database.database_service import DatabaseService
+from solala.database.solala_database import SolalaDatabase
 from solala.database.solala_database_connections import SolalaDatabaseConnections
 from solala.delegates.power_controller.dummy_power_controller.dummy_power_controller import DummyPowerController
 from solala.delegates.power_pricer.price import Price
-from solala.delegates.solar_forecaster.solar_forecast import DailySolarForecast
+from solala.delegates.solar_forecaster.solar_forecast import DailySolarForecast, SolarForecast
 from solala.delegates.solar_forecaster.weather_code import WeatherCode
+from solala.registers.errors import RegisterValueUnavailable
 from solala.runtime.resource_lifecycle import ResourceLifecycle
+from solala.server.graph_interpolator import GraphingInterpolator
 from solala.settings import Settings
 from solala.utils.change_listener import ChangeListener
+from solala.utils.time_extras import local_time_zone
 
 
 class DatabaseServiceTestCase(unittest.IsolatedAsyncioTestCase):
@@ -654,32 +660,133 @@ class MeasurementSourceTestCase(unittest.IsolatedAsyncioTestCase):
         return controller
 
     async def test_measurement_keeps_command_labels_and_missing_forecast_values(self) -> None:
+        # Missing forecast values are nullable and do not affect a valid price or control state.
         at = datetime.now(UTC) - timedelta(seconds=1)
         price = Price(at - timedelta(minutes=1), at + timedelta(minutes=10), 23, 5, 45, False)
         controller = self._controller()
         state = (controller, 'FORCE_CHARGE', 'CHEAP_CHARGE', 'UNKNOWN', 'IDLE')
-        row = await collect_measurement(
-            at, read_power=controller.get_status, read_price=AsyncMock(return_value=price),
-            read_forecast=AsyncMock(return_value=DailySolarForecast([])), read_control=AsyncMock(return_value=state),
-        )
-        self.assertEqual(row.timestamp, at)
-        self.assertEqual((row.buy_price, row.feed_in_price), (23, 5))
-        self.assertEqual((row.battery_mode, row.battery_policy), ('FORCE_CHARGE', 'CHEAP_CHARGE'))
-        self.assertEqual((row.inverter_mode, row.inverter_policy), ('UNKNOWN', 'IDLE'))
-        self.assertEqual((row.forecast_power, row.forecast_weather), (0, WeatherCode.UNKNOWN))
+        for forecast_source in (
+                AsyncMock(return_value=DailySolarForecast([])),
+                AsyncMock(side_effect=asyncio.CancelledError),
+        ):
+            with self.subTest(forecast_source=forecast_source):
+                row = await collect_measurement(
+                    at, read_power=controller.get_status, read_price=AsyncMock(return_value=price),
+                    read_forecast=forecast_source, read_control=AsyncMock(return_value=state),
+                )
+                self.assertEqual(row.timestamp, at)
+                self.assertEqual((row.buy_price, row.feed_in_price, row.renewables), (23, 5, 45))
+                self.assertEqual((row.battery_mode, row.battery_policy), ('FORCE_CHARGE', 'CHEAP_CHARGE'))
+                self.assertEqual((row.inverter_mode, row.inverter_policy), ('UNKNOWN', 'IDLE'))
+                self.assertEqual(
+                    (row.forecast_irradiance, row.forecast_temperature, row.forecast_power, row.forecast_weather),
+                    (None, None, None, None),
+                )
 
-    async def test_measurement_rejects_an_estimate_or_changed_controller(self) -> None:
+    async def test_measurement_keeps_the_forecast_when_the_price_is_unavailable(self) -> None:
+        # Estimated, out-of-interval and unavailable prices produce the same NULL fields.
         at = datetime.now(UTC) - timedelta(seconds=1)
         controller = self._controller()
         state = (controller, 'UNKNOWN', 'IDLE', 'UNKNOWN', 'IDLE')
-        for estimate, end_state, reason in (
-                (True, state, 'current, actual price'),
-                (False, (object(), *state[1:]), 'controller changed'),
+        forecast = SolarForecast(at, at + timedelta(hours=1), WeatherCode.NIGHT, 0, 14, 0)
+        for price_source in (
+                AsyncMock(return_value=Price(at, at + timedelta(minutes=5), 23, 5, 45, True)),
+                AsyncMock(return_value=Price(at - timedelta(minutes=5), at, 23, 5, 45, False)),
+                AsyncMock(side_effect=RegisterValueUnavailable('No current price')),
         ):
-            with self.subTest(estimate=estimate, reason=reason), self.assertRaisesRegex(ValueError, reason):
-                await collect_measurement(
-                    at, read_power=controller.get_status,
-                    read_price=AsyncMock(return_value=Price(at, at + timedelta(minutes=10), 23, 5, 45, estimate)),
-                    read_forecast=AsyncMock(return_value=DailySolarForecast([])),
-                    read_control=AsyncMock(side_effect=[state, end_state]),
+            with self.subTest(price_source=price_source):
+                row = await collect_measurement(
+                    at, read_power=controller.get_status, read_price=price_source,
+                    read_forecast=AsyncMock(return_value=DailySolarForecast([forecast])),
+                    read_control=AsyncMock(return_value=state),
                 )
+                self.assertEqual((row.buy_price, row.feed_in_price, row.renewables), (None, None, None))
+                self.assertEqual(
+                    (row.forecast_irradiance, row.forecast_temperature, row.forecast_power, row.forecast_weather),
+                    (0, 14, 0, WeatherCode.NIGHT),
+                )
+
+    async def test_measurement_rejects_a_changed_controller(self) -> None:
+        # The measurement still requires readings from one controller generation.
+        at = datetime.now(UTC) - timedelta(seconds=1)
+        controller = self._controller()
+        state = (controller, 'UNKNOWN', 'IDLE', 'UNKNOWN', 'IDLE')
+        with self.assertRaisesRegex(ValueError, 'controller changed'):
+            await collect_measurement(
+                at, read_power=controller.get_status,
+                read_price=AsyncMock(return_value=Price(at, at + timedelta(minutes=10), 23, 5, 45, False)),
+                read_forecast=AsyncMock(return_value=DailySolarForecast([])),
+                read_control=AsyncMock(side_effect=[state, (object(), *state[1:])]),
+            )
+
+    async def test_measurement_propagates_cancellation_of_an_optional_reading_task(self) -> None:
+        # Cancelling the reading task must end collection even when the reading is optional.
+        controller = self._controller()
+
+        async def read_forecast(_day: date) -> DailySolarForecast:
+            """
+            Request cancellation on the forecast reading task while collection is active.
+            """
+            task = asyncio.current_task()
+            assert task is not None
+            task.cancel()
+            await asyncio.sleep(0)
+            return DailySolarForecast([])
+
+        with self.assertRaises(asyncio.CancelledError):
+            await collect_measurement(
+                datetime.now(UTC), read_power=controller.get_status,
+                read_price=AsyncMock(side_effect=RegisterValueUnavailable('No current price')),
+                read_forecast=read_forecast,
+                read_control=AsyncMock(return_value=(controller, 'UNKNOWN', 'IDLE', 'UNKNOWN', 'IDLE')),
+            )
+
+    async def test_measurement_history_preserves_null_fields_and_graphs_the_rest(self) -> None:
+        # Exercise SQL parameters and history deserialization with both nullable and legacy rows.
+        day = date(2026, 12, 11)
+        at = datetime(2026, 12, 11, 1, 20, tzinfo=local_time_zone())
+        controller = self._controller()
+        row = await collect_measurement(
+            at, read_power=controller.get_status,
+            read_price=AsyncMock(side_effect=RegisterValueUnavailable('No current price')),
+            read_forecast=AsyncMock(return_value=DailySolarForecast([])),
+            read_control=AsyncMock(return_value=(controller, 'UNKNOWN', 'IDLE', 'UNKNOWN', 'IDLE')),
+        )
+        connection = create_autospec(AsyncConnection, instance=True)
+        cursor = create_autospec(AsyncCursor, instance=True)
+        cursor.__aenter__.return_value = cursor
+        connection.cursor.return_value = cursor
+        database = SolalaDatabase(connection)
+        await database.insert_measurement(row)
+        insert_call = cursor.execute.await_args
+        assert insert_call is not None
+        stored = dict(zip(row.model_dump(), insert_call.args[1], strict=True))
+        for field in (
+                'buy_price', 'feed_in_price', 'renewables', 'forecast_irradiance',
+                'forecast_temperature', 'forecast_power', 'forecast_weather',
+        ):
+            self.assertIsNone(stored[field])
+
+        legacy = {
+            **stored,
+            'timestamp': at - timedelta(minutes=5),
+            'buy_price': 25,
+            'feed_in_price': 6,
+            'forecast_power': 0,
+            'forecast_weather': 'UNKNOWN',
+        }
+        cursor.fetchall.return_value = [legacy, stored]
+        cursor.fetchone.return_value = stored
+        daily_rows = await database.get_measurements(day)
+        previous, latest = daily_rows
+        self.assertEqual(previous.forecast_weather, WeatherCode.UNKNOWN)
+        self.assertEqual(previous.forecast_power, 0)
+        self.assertEqual(latest, row)
+        self.assertEqual(await database.get_latest_measurement(), row)
+
+        graphs = GraphingInterpolator(day, daily_rows, [], DailySolarForecast([]), None)
+        slot = graphs.timestamps.index(at)
+        self.assertTrue(math.isnan(graphs.buy_price[slot]))
+        self.assertTrue(math.isnan(graphs.feed_in_price[slot]))
+        self.assertEqual(graphs.buy_price[slot - 1], 25)
+        self.assertEqual(graphs.instantaneous_solar_power[slot], row.solar_power / 1000)

@@ -146,12 +146,12 @@ class GraphingInterpolator:
 
     @property
     def buy_price(self) -> list[float]:
-        values = [m.buy_price for m in self._measurements]
+        values = [m.buy_price if m.buy_price is not None else np.nan for m in self._measurements]
         return self._interpolate_nearest(self._ts_m, values)
 
     @property
     def feed_in_price(self) -> list[float]:
-        values = [m.feed_in_price for m in self._measurements]
+        values = [m.feed_in_price if m.feed_in_price is not None else np.nan for m in self._measurements]
         return self._interpolate_nearest(self._ts_m, values)
 
     @property

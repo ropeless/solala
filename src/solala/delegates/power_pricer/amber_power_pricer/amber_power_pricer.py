@@ -327,7 +327,10 @@ def _get_predicted(data: JSONDict) -> float:
 
 def _get_datetime(date_str: str) -> datetime:
     """
-    Parse an ISO-formatted datetime and convert it to the local timezone.
+    Parse an Amber price interval boundary at whole-minute precision.
+
+    Truncate seconds and fractional seconds before converting to the local
+    timezone so a price interval can include its scheduled start minute.
 
     Args:
         date_str: ISO-formatted datetime string.
@@ -335,4 +338,4 @@ def _get_datetime(date_str: str) -> datetime:
     Returns:
         The parsed datetime in the local timezone.
     """
-    return datetime.fromisoformat(date_str).astimezone()
+    return datetime.fromisoformat(date_str).replace(second=0, microsecond=0).astimezone()

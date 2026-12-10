@@ -24,9 +24,9 @@ class Measurement(BaseModel):
         house_power: Household consumption power.
         battery_power: Battery power.
         battery_charge: Battery state of charge.
-        buy_price: Electricity import price.
-        feed_in_price: Electricity export price.
-        renewables: Renewable energy proportion.
+        buy_price: Electricity import price, or None when unavailable.
+        feed_in_price: Electricity export price, or None when unavailable.
+        renewables: Renewable energy proportion, or None when unavailable.
         accumulated_solar_energy: Cumulative solar generation.
         accumulated_grid_energy_import: Cumulative energy imported from the grid.
         accumulated_grid_energy_export: Cumulative energy exported to the grid.
@@ -36,10 +36,10 @@ class Measurement(BaseModel):
         battery_policy: Current battery control policy.
         inverter_mode: Current inverter operating mode.
         inverter_policy: Current inverter control policy.
-        forecast_irradiance: Forecast irradiance in W/m².
-        forecast_temperature: Forecast ambient temperature in degrees Celsius.
-        forecast_power: Forecast solar power in watts.
-        forecast_weather: Forecast weather condition.
+        forecast_irradiance: Forecast irradiance in W/m², or None when unavailable.
+        forecast_temperature: Forecast ambient temperature in degrees Celsius, or None when unavailable.
+        forecast_power: Forecast solar power in watts, or None when unavailable.
+        forecast_weather: Forecast weather condition, or None when unavailable.
     """
     timestamp: datetime
 
@@ -50,9 +50,9 @@ class Measurement(BaseModel):
 
     battery_charge: float
 
-    buy_price: float
-    feed_in_price: float
-    renewables: float
+    buy_price: float | None
+    feed_in_price: float | None
+    renewables: float | None
 
     accumulated_solar_energy: float
     accumulated_grid_energy_import: float
@@ -65,7 +65,7 @@ class Measurement(BaseModel):
     inverter_mode: str
     inverter_policy: str
 
-    forecast_irradiance: float  # W/m^2
-    forecast_temperature: float  # Celsius
-    forecast_power: float  # W
-    forecast_weather: WeatherCode
+    forecast_irradiance: float | None  # W/m^2
+    forecast_temperature: float | None  # Celsius
+    forecast_power: float | None  # W
+    forecast_weather: WeatherCode | None

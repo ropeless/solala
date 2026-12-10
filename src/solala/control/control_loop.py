@@ -1286,27 +1286,34 @@ async def get_price_now() -> Price:
 
 async def get_price_now_no_estimate(max_tries: int = 10) -> Price:
     """
-    Get the current price from the power pricer, looping until the price is not an estimate.
+    Wait for a current actual price within the price settlement retry budget.
 
-    The returned current price may be an estimate if the pricer cannot provide
-    an actual price within the given number of tries. An unavailable current
-    price raises RegisterValueUnavailable.
+    Retry an estimate or an unavailable price while a power pricer is available.
+    The measurement source handles a final estimate or an unavailable price.
 
     Args:
-        max_tries: the maximum number of attempts should the pricer return a price estimate.
+        max_tries: Settlement limit with one initial read and up to `max_tries - 2` retries.
 
     Returns:
-        A price for the current time. The returned price may still be an estimate if
-        `max_tries` was exhausted.
+        A current price, which may be an estimate if no further retry is possible.
+
+    Raises:
+        RegisterValueUnavailable: The current price is unavailable and no further retry is possible.
     """
-    price: Price = await get_price_now()
-    max_tries -= 1
     connections = _CONTROL_STATE.connections
-    while price.is_estimate and max_tries > 1 and connections.pricer_slot.available_manager is not None:
-        max_tries -= 1
+    for _ in range(max_tries - 2):
+        try:
+            price = await get_price_now()
+        except RegisterValueUnavailable:
+            if connections.pricer_slot.available_manager is None:
+                raise
+        else:
+            if not price.is_estimate or connections.pricer_slot.available_manager is None:
+                # The loop stops when it gets an actual price
+                # or when a power pricer is no longer available for another read.
+                return price
         await asyncio.sleep(Constants.PRICE_SETTLE_CHECK.total_seconds())
-        price = await get_price_now()
-    return price
+    return await get_price_now()
 
 
 async def get_demand_window(day: date) -> PossibleDemandWindow:

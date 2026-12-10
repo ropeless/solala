@@ -7,8 +7,9 @@ import logging
 import unittest
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock, call, patch
 
+from solala.constants import Constants
 from solala.control import control_loop
 from solala.delegates.power_pricer.price import Price
 from solala.delegates.solar_forecaster.solar_forecaster import DailySolarForecast
@@ -107,6 +108,37 @@ class ConnectionCacheRaceTestCase(unittest.IsolatedAsyncioTestCase):
             await register.get()
         self.assertEqual((await control_loop.get_status())['price'], {'status': 'unavailable'})
         self.assertEqual(await register.get(), current.buy_price)
+
+    async def test_price_settlement_retries_an_unavailable_current_price(self) -> None:
+        # A gap on the first read or during settlement must allow the price to catch up.
+        actual = self.price(20)
+        estimate = replace(actual, is_estimate=True)
+        self.state.connections.pricer_slot.set_occupant(self.state.manage_pricer(AsyncMock()))
+        unavailable = RegisterValueUnavailable('No current price')
+        with (
+            patch.object(control_loop, 'get_price_now', side_effect=[unavailable, estimate, unavailable, actual]),
+            patch('solala.control.control_loop.asyncio.sleep', new_callable=AsyncMock) as sleep,
+        ):
+            self.assertIs(await control_loop.get_price_now_no_estimate(), actual)
+        self.assertEqual(sleep.await_args_list, [call(Constants.PRICE_SETTLE_CHECK.total_seconds())] * 3)
+
+    async def test_price_settlement_reports_unavailability_after_the_retry_budget(self) -> None:
+        # Keep the unavailable outcome when an available power pricer never returns a current price.
+        self.state.connections.pricer_slot.set_occupant(self.state.manage_pricer(AsyncMock()))
+        with (
+            patch.object(control_loop, 'get_price_now', side_effect=RegisterValueUnavailable('No current price')),
+            patch('solala.control.control_loop.asyncio.sleep', new_callable=AsyncMock) as sleep,
+        ):
+            with self.assertRaisesRegex(RegisterValueUnavailable, 'No current price'):
+                await control_loop.get_price_now_no_estimate(max_tries=3)
+        sleep.assert_awaited_once_with(Constants.PRICE_SETTLE_CHECK.total_seconds())
+
+    async def test_price_settlement_does_not_retry_with_no_power_pricer(self) -> None:
+        # A vacant power pricer slot cannot supply another price observation.
+        with patch('solala.control.control_loop.asyncio.sleep', new_callable=AsyncMock) as sleep:
+            with self.assertRaises(RegisterValueUnavailable):
+                await control_loop.get_price_now_no_estimate()
+        sleep.assert_not_awaited()
 
     async def test_price_registers_use_the_status_page_price_qualifier(self) -> None:
         # Publish every current price field under the price qualifier used by Status.
