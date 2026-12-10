@@ -182,7 +182,10 @@ class PageSession:
 
     def set_controls_locked(self, locked: bool) -> None:
         """
-        Apply a swipe from this page while it is active.
+        Apply a requested control lock state from an active page while controls are enabled.
+
+        Args:
+            locked: Desired control lock state.
         """
         if Constants.CONTROLS_ENABLED and not self._closed and self._control_lock is not None:
             self._control_lock.set_locked(locked)

@@ -1,3 +1,5 @@
+const CLICK_TOLERANCE = 5; // CSS pixels
+
 // NiceGUI imports this default export when it registers the component.
 //noinspection JSUnusedGlobalSymbols
 export default {
@@ -21,7 +23,7 @@ export default {
             </div>
         </div>`,
     props: { locked: { type: Boolean, default: true } },
-    emits: ['swipe'],
+    emits: ['lock-request'],
     data() {
         return { gesture: null, dragPosition: 0, confirmationTimer: null };
     },
@@ -56,6 +58,7 @@ export default {
                 id: event.pointerId,
                 x: event.clientX,
                 y: event.clientY,
+                moved: false,
                 swipeThreshold: track.clientWidth * 0.3,
                 thumbTravel: Math.max(1, travelWidth - thumbWidth),
             };
@@ -65,7 +68,10 @@ export default {
         move(event) {
             const gesture = this.gesture;
             if (gesture === null || event.pointerId !== gesture.id) return;
-            const offset = (event.clientX - gesture.x) / gesture.thumbTravel * 100;
+            const dx = event.clientX - gesture.x;
+            const dy = event.clientY - gesture.y;
+            if (Math.max(Math.abs(dx), Math.abs(dy)) > CLICK_TOLERANCE) gesture.moved = true;
+            const offset = dx / gesture.thumbTravel * 100;
             const start = this.locked ? 0 : 100;
             this.dragPosition = Math.min(100, Math.max(0, start + offset));
         },
@@ -76,12 +82,15 @@ export default {
             this.gesture = null;
             const dx = event.clientX - gesture.x;
             const dy = event.clientY - gesture.y;
-            if (Math.abs(dx) < gesture.swipeThreshold || Math.abs(dx) <= Math.abs(dy)) return;
-            if ((this.locked && dx > 0) || (!this.locked && dx < 0)) {
-                // Keep the thumb at the drag position while the server confirms the swipe.
-                this.confirmationTimer = setTimeout(this.clearConfirmation, 1000);
-                this.$emit('swipe', dx < 0);
-            }
+            const lockClick = !this.locked && !gesture.moved;
+            const swipe = Math.abs(dx) >= gesture.swipeThreshold && Math.abs(dx) > Math.abs(dy)
+                && (this.locked ? dx > 0 : dx < 0);
+            if (!lockClick && !swipe) return;
+
+            if (lockClick) this.dragPosition = 0;
+            // Hold the thumb position while the server confirms the requested state.
+            this.confirmationTimer = setTimeout(this.clearConfirmation, 1000);
+            this.$emit('lock-request', lockClick || dx < 0);
         },
         cancel(event) {
             if (this.gesture?.id === event.pointerId) this.gesture = null;

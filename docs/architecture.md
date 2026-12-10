@@ -172,7 +172,8 @@ used to implement them. The main components are:
 
   A Controls slider appears above the control buttons on Power and above the
   register table on Registers. A rightward swipe or drag unlocks it and a
-  leftward swipe or drag locks it immediately. A tap or click has no effect.
+  leftward swipe or drag locks it immediately. A tap or click on the unlocked
+  slider also locks the controls.
   While locked, selected control buttons are grey and register rows are
   read-only. The GUI server checks the deadline before accepting a control
   button action, opening a write dialog, or submitting a register write.
