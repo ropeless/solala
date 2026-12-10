@@ -429,7 +429,7 @@ class ModbusPowerController(PowerController):
             power_change = new_power - cur_power
             LOGGER.info(f'max power: {max_power:.2f}')
             LOGGER.info(f'power change: {cur_power:.2f} -> {new_power:.2f} ({power_change:.2f})')
-            LOGGER.info(f'grid change: {grid_power:.2f} -> {grid_power - power_change:.2f} ({power_change:.2f})')
+            LOGGER.info(f'grid change: {grid_power:.2f} -> {grid_power - power_change:.2f} ({-power_change:.2f})')
             LOGGER.info(f'percent change: {cur_pct:.2f} -> {new_pct:.2f}')
 
             await self._set_power_pct(new_pct, change_duration)
