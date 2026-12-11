@@ -204,11 +204,15 @@ class DelegateConnectionsTestCase(unittest.IsolatedAsyncioTestCase):
         ):
             await control_loop.connect_forecaster(OpenMeteoConnection(
                 latitude=-33.0, longitude=151.0, panel_orientation=0, panel_tilt=20, panel_capacity=8000,
+                eastern_horizon_cutoff=23, western_horizon_cutoff=39,
             ))
             try:
                 forecaster = json_dict((await control_loop.get_delegate_slot_snapshot())['forecaster'])
                 self.assertEqual(forecaster['state'], 'available')
-                self.assertEqual(json_dict(forecaster['connection_info'])['connection'], 'Open-Meteo')
+                connection_info = json_dict(forecaster['connection_info'])
+                self.assertEqual(connection_info['connection'], 'Open-Meteo')
+                self.assertEqual(connection_info['eastern_horizon_cutoff'], 23.0)
+                self.assertEqual(connection_info['western_horizon_cutoff'], 39.0)
                 trust_loader.assert_called_once_with()
                 client_factory.assert_called_once_with(verify=trust_context)
                 client.aclose.assert_not_awaited()

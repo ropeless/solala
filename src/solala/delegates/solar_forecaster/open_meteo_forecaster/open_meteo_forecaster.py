@@ -3,11 +3,19 @@ Derive solar forecasts from weather data and the configured panel system.
 """
 
 import asyncio
+import math
 from datetime import datetime, timezone, date, timedelta
+from itertools import chain, repeat
 
 import httpx
 
-from solala.constants import DEFAULT_PANEL_TEMPERATURE_COEFFICIENT, DEFAULT_INVERTER_LIMIT, DEFAULT_INVERTER_EFFICIENCY
+from solala.constants import (
+    DEFAULT_EASTERN_HORIZON_CUTOFF,
+    DEFAULT_INVERTER_EFFICIENCY,
+    DEFAULT_INVERTER_LIMIT,
+    DEFAULT_PANEL_TEMPERATURE_COEFFICIENT,
+    DEFAULT_WESTERN_HORIZON_CUTOFF,
+)
 from solala.delegates.solar_forecaster.solar_forecast import DailySolarForecast, SolarForecast
 from solala.delegates.solar_forecaster.solar_forecaster import SolarForecaster
 from solala.delegates.solar_forecaster.weather_code import WeatherCode
@@ -15,6 +23,7 @@ from solala.utils.time_extras import ensure_date
 from solala.utils.json_extras import JSONDict
 
 API_URL = 'https://api.open-meteo.com/v1/forecast'
+_OPEN_METEO_ALBEDO = 0.2
 
 
 class OpenMeteoForecaster(SolarForecaster):
@@ -35,6 +44,8 @@ class OpenMeteoForecaster(SolarForecaster):
             panel_temperature_coefficient: float = DEFAULT_PANEL_TEMPERATURE_COEFFICIENT,
             inverter_limit: float = DEFAULT_INVERTER_LIMIT,
             inverter_efficiency: float = DEFAULT_INVERTER_EFFICIENCY,
+            eastern_horizon_cutoff: float = DEFAULT_EASTERN_HORIZON_CUTOFF,
+            western_horizon_cutoff: float = DEFAULT_WESTERN_HORIZON_CUTOFF,
     ) -> None:
         """
         Store the solar forecaster options for asynchronous preparation.
@@ -42,13 +53,20 @@ class OpenMeteoForecaster(SolarForecaster):
         Args:
             latitude: Latitude of the location in decimal degrees.
             longitude: Longitude of the location in decimal degrees.
-            panel_orientation: Panel orientation in degrees relative to true North.
+            panel_orientation: Panel azimuth in degrees clockwise from true north (0 north, 90 east).
             panel_tilt: Panel tilt from horizontal in degrees.
             panel_capacity: Capacity of the solar panels in W.
             panel_temperature_coefficient: Panel temperature coefficient in 1/°C.
             inverter_limit: Maximum inverter AC output power in W.
             inverter_efficiency: Inverter efficiency as a fraction between 0 and 1.
+            eastern_horizon_cutoff: Eastern horizon elevation in degrees above horizontal.
+            western_horizon_cutoff: Western horizon elevation in degrees above horizontal.
+        Raises:
+            ValueError: If a cutoff is outside the range 0 to 90 degrees.
         """
+        if not (0 <= eastern_horizon_cutoff <= 90 and 0 <= western_horizon_cutoff <= 90):
+            raise ValueError('Horizon cutoffs must be between 0 and 90 degrees')
+
         self._client: httpx.AsyncClient | None = None
         self._client_lock = asyncio.Lock()
         self._closed = False
@@ -60,6 +78,8 @@ class OpenMeteoForecaster(SolarForecaster):
         self._inverter_limit = inverter_limit
         self._inverter_efficiency = inverter_efficiency
         self._panel_temperature_coefficient = panel_temperature_coefficient
+        self._eastern_horizon_cutoff = eastern_horizon_cutoff
+        self._western_horizon_cutoff = western_horizon_cutoff
 
     async def prepare(self) -> None:
         """
@@ -81,16 +101,26 @@ class OpenMeteoForecaster(SolarForecaster):
 
         # We use the Open-Meteo API to get hourly solar irradiance forecast
         # with UTC timestamps, then manage the conversion to local time ourselves.
+        apply_shading = (
+            (self._eastern_horizon_cutoff > 0 or self._western_horizon_cutoff > 0)
+            and math.isfinite(self._panel_orientation) and math.isfinite(self._panel_tilt)
+        )
+        hourly_fields = 'global_tilted_irradiance,temperature_2m,wind_speed_10m,weather_code,is_day'
+        if apply_shading:
+            hourly_fields += ',shortwave_radiation,diffuse_radiation'
+
+        # Solala measures clockwise from north. Open-Meteo measures from south
+        # and also accepts NaN to select azimuth tracking.
+        api_azimuth = self._panel_orientation
+        if math.isfinite(api_azimuth):
+            api_azimuth = api_azimuth % 360 - 180
+
         params = {
             'latitude': self._latitude,
             'longitude': self._longitude,
-            'hourly': 'global_tilted_irradiance,'
-                      'temperature_2m,'
-                      'wind_speed_10m,'
-                      'weather_code,'
-                      'is_day',
+            'hourly': hourly_fields,
             'tilt': self._panel_tilt,
-            'azimuth': self._panel_orientation,
+            'azimuth': api_azimuth,
             'timezone': 'GMT',
             'start_date': start_date.isoformat(),
             'end_date': end_date.isoformat(),
@@ -108,16 +138,19 @@ class OpenMeteoForecaster(SolarForecaster):
         duration = timedelta(hours=1)
         forecasts: list[SolarForecast] = []
 
-        # All measures are instantaneous as at the timestamp in the 'time' field, except
-        # 'global_tilted_irradiance' which is the average irradiance over the preceding hour.
-        # We skip the first value of irradiance to reinterpret it as for the hour starting at the timestamp.
-        for timestamp, irradiance, temperature, wind_speed, weather_code, is_day in zip(
+        # Radiation values are averages over the preceding hour. Shift them
+        # to the timestamp at the start of the same hour.
+        shortwave = chain(hourly.get('shortwave_radiation', [])[1:], repeat(None))
+        diffuse = chain(hourly.get('diffuse_radiation', [])[1:], repeat(None))
+        for timestamp, irradiance, temperature, wind_speed, weather_code, is_day, shortwave_value, diffuse_value in zip(
                 hourly['time'],
                 hourly['global_tilted_irradiance'][1:],
                 hourly['temperature_2m'],
                 hourly['wind_speed_10m'],
                 hourly['weather_code'],
                 hourly['is_day'],
+                shortwave,
+                diffuse,
         ):
             # API timestamps are UTC; attach the UTC timezone.
             utc_time = datetime.fromisoformat(timestamp).replace(
@@ -133,6 +166,8 @@ class OpenMeteoForecaster(SolarForecaster):
             # positive irradiance at night.
             if irradiance is None or irradiance < 0 or not is_day:
                 irradiance = 0
+            elif apply_shading:
+                irradiance = self._apply_horizon_shading(utc_time, irradiance, shortwave_value, diffuse_value)
 
             wind_speed = max(0.0, wind_speed)  # deal with API rounding errors
 
@@ -152,6 +187,8 @@ class OpenMeteoForecaster(SolarForecaster):
             'connection': 'Open-Meteo',
             'latitude': self._latitude,
             'longitude': self._longitude,
+            'eastern_horizon_cutoff': self._eastern_horizon_cutoff,
+            'western_horizon_cutoff': self._western_horizon_cutoff,
             'panel_orientation': self._panel_orientation,
             'panel_tilt': self._panel_tilt,
             'panel_capacity': self._panel_capacity,
@@ -209,6 +246,61 @@ class OpenMeteoForecaster(SolarForecaster):
 
         return ac_watts
 
+    def _apply_horizon_shading(
+            self,
+            start: datetime,
+            irradiance: float,
+            shortwave: float | None,
+            diffuse: float | None,
+    ) -> float:
+        """
+        Remove the blocked share of direct irradiance from an hourly forecast.
+
+        Sample the panel-facing component of sunlight at five-minute intervals
+        within the hour. Estimate the diffuse and ground-reflected components
+        using the same isotropic sky model and albedo as Open-Meteo.
+
+        Args:
+            start: Start of the forecast hour in UTC.
+            irradiance: Total irradiance on the panel in watts per square metre.
+            shortwave: Global horizontal irradiance, if available.
+            diffuse: Diffuse horizontal irradiance, if available.
+        Returns:
+            Adjusted irradiance, or the original value when the components are unavailable.
+        """
+        if shortwave is None or diffuse is None:
+            return irradiance
+
+        tilt = math.radians(self._panel_tilt)
+        azimuth = math.radians(self._panel_orientation)
+        east_normal = math.sin(tilt) * math.sin(azimuth)
+        north_normal = math.sin(tilt) * math.cos(azimuth)
+        up_normal = math.cos(tilt)
+        eastern_limit = math.sin(math.radians(self._eastern_horizon_cutoff))
+        western_limit = math.sin(math.radians(self._western_horizon_cutoff))
+
+        total_incidence = 0.0
+        blocked_incidence = 0.0
+        for minute in range(0, 60, 5):
+            midpoint = start + timedelta(minutes=minute + 2.5)
+            east, north, up = _sun_direction(midpoint, self._latitude, self._longitude)
+            if up <= 0:
+                continue
+            incidence = max(0.0, east * east_normal + north * north_normal + up * up_normal)
+            total_incidence += incidence
+            limit = eastern_limit if east > 0 else western_limit
+            if up < limit:
+                blocked_incidence += incidence
+
+        if blocked_incidence == 0:
+            return irradiance
+
+        sky_view = (1 + up_normal) / 2
+        reflected_irradiance = max(0.0, shortwave) * _OPEN_METEO_ALBEDO * (1 - sky_view)
+        non_direct_irradiance = max(0.0, diffuse) * sky_view + reflected_irradiance
+        direct_irradiance = max(0.0, irradiance - non_direct_irradiance)
+        return irradiance - direct_irradiance * (blocked_incidence / total_incidence)
+
     async def _get_client(self) -> httpx.AsyncClient:
         """
         Share one HTTP client, preparing it on first use for standalone callers.
@@ -222,6 +314,40 @@ class OpenMeteoForecaster(SolarForecaster):
                 client = httpx.AsyncClient(verify=trust_context)
                 self._client = client
             return client
+
+
+def _sun_direction(when: datetime, latitude: float, longitude: float) -> tuple[float, float, float]:
+    """
+    Compute the geometric direction of the sun using the US Naval Observatory approximation.
+
+    Reference: https://aa.usno.navy.mil/faq/sun_approx
+
+    Args:
+        when: A timezone-aware datetime.
+        latitude: Site latitude in degrees, positive north.
+        longitude: Site longitude in degrees, positive east.
+    Returns:
+        East, north, and up components of the unit vector towards the sun.
+    """
+    days = (when - datetime(2000, 1, 1, 12, tzinfo=timezone.utc)).total_seconds() / 86400
+    anomaly = math.radians(357.529 + 0.98560028 * days)
+    ecliptic_longitude = math.radians(
+        280.459 + 0.98564736 * days + 1.915 * math.sin(anomaly) + 0.020 * math.sin(2 * anomaly),
+    )
+    obliquity = math.radians(23.439 - 0.00000036 * days)
+    right_ascension = math.atan2(
+        math.cos(obliquity) * math.sin(ecliptic_longitude), math.cos(ecliptic_longitude),
+    )
+    declination = math.asin(math.sin(obliquity) * math.sin(ecliptic_longitude))
+    sidereal_angle = (280.46061837 + 360.98564736629 * days + longitude) % 360
+    hour_angle = math.radians(sidereal_angle) - right_ascension
+    latitude_radians = math.radians(latitude)
+
+    east = -math.cos(declination) * math.sin(hour_angle)
+    meridian = math.cos(declination) * math.cos(hour_angle)
+    north = math.cos(latitude_radians) * math.sin(declination) - math.sin(latitude_radians) * meridian
+    up = math.sin(latitude_radians) * math.sin(declination) + math.cos(latitude_radians) * meridian
+    return east, north, up
 
 
 def _weather(code: int, is_day: bool) -> WeatherCode:

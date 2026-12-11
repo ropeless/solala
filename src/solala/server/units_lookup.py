@@ -54,6 +54,8 @@ CONNECTION_UNITS: Mapping[str, str] = {
     'longitude': Units.DEGREES,
     'panel_orientation': Units.DEGREES,
     'panel_tilt': Units.DEGREES,
+    'eastern_horizon_cutoff': Units.DEGREES,
+    'western_horizon_cutoff': Units.DEGREES,
     'panel_capacity': Units.WATTS,
     'panel_temperature_coefficient': Units.CELSIUS,
     'inverter_limit': Units.WATTS,

@@ -5,9 +5,11 @@ Run the Solala demo with locally configured services and delegates.
 from solala.constants import Constants
 from solala.database.config import DatabaseConnection
 from solala.server import server
-from solala.settings import Settings, ModbusControllerConnection, AmberPricerConnection, \
-    TeslaWallConnectorConnection, OpenMeteoConnection, TuyaCloudConnection, TuyaLocalConnection, \
+from solala.settings import (
+    Settings, ModbusControllerConnection, AmberPricerConnection,
+    TeslaWallConnectorConnection, OpenMeteoConnection, TuyaCloudConnection, TuyaLocalConnection,
     MatterConnection, ConsumerConnection
+)
 from solala.utils.local_config_help import config
 from solala_demo.log import configure_logger
 
@@ -31,6 +33,8 @@ def main() -> None:
             panel_temperature_coefficient=config.PANEL_TEMPERATURE_COEFFICIENT,
             inverter_limit=config.INVERTER_LIMIT,
             inverter_efficiency=config.INVERTER_EFFICIENCY,
+            eastern_horizon_cutoff=config.EASTERN_HORIZON_CUTOFF,
+            western_horizon_cutoff=config.WESTERN_HORIZON_CUTOFF,
         ),
         # inverter_portfolio={'type': 'standard', 'selected': 'NEG_FEED_IN_ZERO_EXPORT'},
         # disable_export_price_threshold=10,

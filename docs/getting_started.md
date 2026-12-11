@@ -83,6 +83,31 @@ also read environment variables for settings absent from `local_config.py`.
 Keep your populated configuration out of version control. Edit
 `demo_server.py` if your system does not use all of these integrations.
 
+Set `PANEL_ORIENTATION` in degrees clockwise from true north. Use 0 for north,
+90 for east, 180 for south, and 270 for west. Solala converts this value when
+sending the forecast request to Open-Meteo.
+
+For a fixed solar array with hills or trees along its skyline, set
+`eastern_horizon_cutoff` and `western_horizon_cutoff` on `OpenMeteoConnection`.
+Each setting is a solar elevation in degrees above horizontal (0 to 90).
+Zero disables shading on that side and is the default for existing connections.
+A cutoff reduces direct sunlight before the solar forecaster calculates power.
+The model retains diffuse and ground-reflected irradiance and accounts for the
+portion of an hour spent in shade. It uses the unadjusted forecast when
+Open-Meteo does not supply the required radiation components.
+
+The hardware demo requires both `EASTERN_HORIZON_CUTOFF` and
+`WESTERN_HORIZON_CUTOFF` in local configuration, including when you reuse an
+existing settings file. Set a cutoff to `0` to disable shading on that side.
+When the demo restores saved settings, the saved cutoffs take precedence
+unless `FORCE_SETTINGS` is enabled.
+
+To estimate cutoffs from historical measurements, run
+`solala_demo.estimate_solar_horizon` as a module with the same environment as
+the demo server. Use a history window recorded with both cutoffs disabled and
+the correct panel azimuth. Set `HISTORY_END_UTC` in the estimator to select a
+window ending before horizon shading was enabled.
+
 For Matter devices, run a compatible Matter Server separately and commission
 its devices before starting Solala. Set `MATTER_SERVER_HOST` and
 `MATTER_SERVER_PORT` to the Matter Server WebSocket endpoint, and configure

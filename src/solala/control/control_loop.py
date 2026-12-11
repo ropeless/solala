@@ -3162,6 +3162,8 @@ async def _prepare_open_meteo_forecaster(forecaster_connection: OpenMeteoConnect
             panel_temperature_coefficient=forecaster_connection.panel_temperature_coefficient,
             inverter_limit=forecaster_connection.inverter_limit,
             inverter_efficiency=forecaster_connection.inverter_efficiency,
+            eastern_horizon_cutoff=forecaster_connection.eastern_horizon_cutoff,
+            western_horizon_cutoff=forecaster_connection.western_horizon_cutoff,
         )
     except Exception as err:
         raise ControlLoopError('could not connect Open-Meteo', errors=[str(err)])

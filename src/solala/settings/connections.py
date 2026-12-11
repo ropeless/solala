@@ -11,7 +11,13 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from solala.constants import DEFAULT_INVERTER_LIMIT, DEFAULT_INVERTER_EFFICIENCY, DEFAULT_PANEL_TEMPERATURE_COEFFICIENT
+from solala.constants import (
+    DEFAULT_EASTERN_HORIZON_CUTOFF,
+    DEFAULT_INVERTER_EFFICIENCY,
+    DEFAULT_INVERTER_LIMIT,
+    DEFAULT_PANEL_TEMPERATURE_COEFFICIENT,
+    DEFAULT_WESTERN_HORIZON_CUTOFF,
+)
 from solala.delegates.solar_forecaster.dummy_solar_forecaster import dummy_solar_forecaster
 from solala.delegates.power_consumer.dummy_power_consumer import dummy_power_consumer
 from solala.delegates.power_pricer.dummy_power_pricer import dummy_power_pricer
@@ -321,12 +327,16 @@ class OpenMeteoConnection(_ConnectionDescription):
     Attributes:
         latitude: Site latitude in degrees.
         longitude: Site longitude in degrees.
-        panel_orientation: Panel azimuth in degrees.
+        panel_orientation: Panel azimuth in degrees clockwise from true north (0 north, 90 east).
         panel_tilt: Panel inclination in degrees.
         panel_capacity: Rated photovoltaic panel capacity in watts.
         panel_temperature_coefficient: Panel power temperature coefficient.
         inverter_limit: Maximum inverter output in watts.
         inverter_efficiency: Inverter conversion efficiency as a fraction.
+        eastern_horizon_cutoff: Elevation below which the eastern horizon blocks direct sunlight.
+        western_horizon_cutoff: Elevation below which the western horizon blocks direct sunlight.
+
+    Both cutoffs are in degrees above horizontal. Zero disables shading on that side.
     """
     type: Literal['open_meteo'] = 'open_meteo'
 
@@ -338,6 +348,8 @@ class OpenMeteoConnection(_ConnectionDescription):
     panel_temperature_coefficient: float = DEFAULT_PANEL_TEMPERATURE_COEFFICIENT
     inverter_limit: float = DEFAULT_INVERTER_LIMIT
     inverter_efficiency: float = DEFAULT_INVERTER_EFFICIENCY
+    eastern_horizon_cutoff: float = Field(default=DEFAULT_EASTERN_HORIZON_CUTOFF, ge=0, le=90)
+    western_horizon_cutoff: float = Field(default=DEFAULT_WESTERN_HORIZON_CUTOFF, ge=0, le=90)
 
 
 # =====================================================================================

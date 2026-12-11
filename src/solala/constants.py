@@ -17,6 +17,9 @@ DEFAULT_INVERTER_EFFICIENCY: float = 0.96  # as a fraction (0 to 1)
 DEFAULT_INVERTER_LIMIT: float = float('inf')  # in Watts
 DEFAULT_PANEL_TEMPERATURE_COEFFICIENT: float = -0.004  # in Celsius
 
+DEFAULT_EASTERN_HORIZON_CUTOFF: float = 0.0  # degrees above horizontal
+DEFAULT_WESTERN_HORIZON_CUTOFF: float = 0.0  # degrees above horizontal
+
 DEFAULT_DB_HOST: str = 'localhost'
 DEFAULT_DB_PORT: int = 5432
 DEFAULT_DB_NAME: str = 'solala'
