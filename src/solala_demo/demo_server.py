@@ -4,6 +4,7 @@ Run the Solala demo with locally configured services and delegates.
 
 from solala.constants import Constants
 from solala.database.config import DatabaseConnection
+from solala.policies.persistence import PortfolioSettings
 from solala.server import server
 from solala.settings import (
     Settings, ModbusControllerConnection, AmberPricerConnection,
@@ -21,7 +22,10 @@ def main() -> None:
     configure_logger(level=config.APP_LOG_LEVEL)
 
     settings = Settings(
-        controller=ModbusControllerConnection(address=f'{config.MASTER_INVERTER_ADDR};{config.SLAVE_INVERTER_ADDR}'),
+        controller=ModbusControllerConnection(
+            address=f'{config.MASTER_INVERTER_ADDR};{config.SLAVE_INVERTER_ADDR}',
+            power_control_slaves=config.POWER_CONTROL_SLAVES,
+        ),
         pricer=AmberPricerConnection(api_token=config.AMBER_API_TOKEN, nmi=config.NMI),
         consumers=configure_demo_consumers(),
         forecaster=OpenMeteoConnection(
@@ -36,10 +40,11 @@ def main() -> None:
             eastern_horizon_cutoff=config.EASTERN_HORIZON_CUTOFF,
             western_horizon_cutoff=config.WESTERN_HORIZON_CUTOFF,
         ),
-        # inverter_portfolio={'type': 'standard', 'selected': 'NEG_FEED_IN_ZERO_EXPORT'},
+
+        # inverter_portfolio=PortfolioSettings(selected='MANUAL(FIXED_LIMIT)'),
+        # fixed_limit_pct=100,
         # disable_export_price_threshold=10,
         # enable_export_price_threshold=20,
-        # battery_portfolio={'type': 'standard', 'selected': 'MANUAL(DISABLE)'},
 
         # battery_portfolio={'type': 'standard', 'selected': 'CHEAP_CHARGE'},
         # start_charge_price_threshold = 1,
