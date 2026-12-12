@@ -33,7 +33,7 @@ class DatabaseHealthTestCase(unittest.IsolatedAsyncioTestCase):
         timestamps = iter(start + timedelta(minutes=10 * index) for index in range(20))
         with (
             patch('solala.database.database_service.SolalaDatabaseConnections', return_value=pool),
-            patch('solala.database.database_service.LOGGER'),
+            patch('solala.database.database_service.log'),
             patch('solala.database.database_service.now', side_effect=lambda: next(timestamps)),
         ):
             await database_service.start(DatabaseConnection(role='test', password='test'), recording=True)

@@ -22,6 +22,7 @@ class DemoServerHorizonSettingsTests(TestCase):
             'APP_NAME_POSTFIX': '',
             'MASTER_INVERTER_ADDR': 'localhost',
             'SLAVE_INVERTER_ADDR': 'localhost',
+            'POWER_CONTROL_SLAVES': False,
             'AMBER_API_TOKEN': 'example-token',
             'NMI': '4109999999',
             'LATITUDE': -33.0,

@@ -38,7 +38,7 @@ class ConsumerStatusIsolationTestCase(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(control_loop, '_prepare_dummy_consumer', return_value=delegate),
             patch.object(control_loop, '_REGISTERS'),
-            patch.object(control_loop, 'log_info'),
+            patch.object(control_loop.log, 'info'),
         ):
             await control_loop.connect_consumer(name, DummyConsumerConnection())
         manager = self.state.connections.consumers[name]
@@ -73,7 +73,7 @@ class ConsumerStatusIsolationTestCase(unittest.IsolatedAsyncioTestCase):
         self._install_consumer_fixture('working', working)
         self._install_consumer_fixture('pending', pending)
 
-        with patch.object(control_loop, 'log_error') as log_error:
+        with patch.object(control_loop.log, 'error') as log_error:
             result = await control_loop.get_consumers_status()
 
         self.assertEqual(result, {'working': expected})
@@ -338,8 +338,8 @@ class ConsumerStatusIsolationTestCase(unittest.IsolatedAsyncioTestCase):
         await self._connect_observed_consumer('meter', consumer)
 
         with (
-            patch.object(control_loop, 'log_error') as log_error,
-            patch.object(control_loop, 'log_info') as log_info,
+            patch.object(control_loop.log, 'error') as log_error,
+            patch.object(control_loop.log, 'info') as log_info,
         ):
             try:
                 self.assertEqual(await control_loop.get_consumers_status(), {})
@@ -381,8 +381,8 @@ class ConsumerStatusIsolationTestCase(unittest.IsolatedAsyncioTestCase):
         await self._connect_observed_consumer('meter', consumer)
 
         with (
-            patch.object(control_loop, 'log_error') as log_error,
-            patch.object(control_loop, 'log_info') as log_info,
+            patch.object(control_loop.log, 'error') as log_error,
+            patch.object(control_loop.log, 'info') as log_info,
         ):
             await control_loop.get_consumers_status()
             control_loop.request_consumer_register_discovery()
@@ -433,7 +433,7 @@ class ConsumerStatusIsolationTestCase(unittest.IsolatedAsyncioTestCase):
         )
         self._install_consumer_fixture('stalled', stalled_manager)
         self._install_consumer_fixture('healthy', healthy_manager)
-        with patch.object(control_loop, 'log_error'), patch.object(control_loop, 'log_info'):
+        with patch.object(control_loop.log, 'error'), patch.object(control_loop.log, 'info'):
             try:
                 self.assertEqual(await control_loop.get_consumers_status(), {})
                 await asyncio.wait_for(started.wait(), 1)
@@ -486,8 +486,8 @@ class ConsumerStatusIsolationTestCase(unittest.IsolatedAsyncioTestCase):
             patch.object(old_manager, 'begin_drain', side_effect=observe_drain),
             patch.object(control_loop, '_prepare_dummy_consumer', return_value=new_delegate) as factory,
             patch.object(control_loop, '_REGISTERS'),
-            patch.object(control_loop, 'log_info') as info_log,
-            patch.object(control_loop, 'log_error') as error_log,
+            patch.object(control_loop.log, 'info') as info_log,
+            patch.object(control_loop.log, 'error') as error_log,
         ):
             self.assertIsNone(old_manager.try_get_status())
             await asyncio.wait_for(started.wait(), 1)
@@ -586,7 +586,7 @@ class ConsumerStatusIsolationTestCase(unittest.IsolatedAsyncioTestCase):
                 with (
                     patch.object(control_loop, '_prepare_dummy_consumer', return_value=delegate),
                     patch.object(control_loop, '_REGISTERS', Mock(publish_consumer_registers=update)),
-                    patch.object(control_loop, 'log_error') as error_log,
+                    patch.object(control_loop.log, 'error') as error_log,
                 ):
                     try:
                         tasks_before = asyncio.all_tasks()
@@ -614,7 +614,7 @@ class ConsumerStatusIsolationTestCase(unittest.IsolatedAsyncioTestCase):
         self.state.configuration_closed = True
         revision = self.state.configuration_revision
 
-        with patch.object(control_loop, 'log_info') as info_log:
+        with patch.object(control_loop.log, 'info') as info_log:
             await control_loop.disconnect_consumer('unused')
 
         info_log.assert_called_once_with("Power consumer 'unused' is already disconnected")
@@ -623,7 +623,7 @@ class ConsumerStatusIsolationTestCase(unittest.IsolatedAsyncioTestCase):
 
     async def test_disconnect_logs_already_disconnected_and_failed_close(self) -> None:
         # Report an ignored disconnect and observe a later transport close failure.
-        with patch.object(control_loop, 'log_info') as info_log:
+        with patch.object(control_loop.log, 'info') as info_log:
             await control_loop.disconnect_consumer('meter')
         info_log.assert_called_once_with("Power consumer 'meter' is already disconnected")
         self.assertNotIn('meter', self.state.connections.consumer_slots)

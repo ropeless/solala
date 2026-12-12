@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 
-from solala.logger import LOGGER
+from solala.control.control_log import log
 
 
 @dataclass(eq=False)
@@ -118,5 +118,5 @@ class DelegateTransactions:
         Request cancellation of the active transaction at the clean-up deadline.
         """
         if self._active is not None and not self._active.task.cancelling():
-            LOGGER.debug(f'Cancelling the active transaction for {self._display_name} at the clean-up deadline')
+            log.debug(f'Cancelling the active transaction for {self._display_name} at the clean-up deadline')
             self._active.task.cancel(f'{self._display_name} transaction exceeded the clean-up deadline')

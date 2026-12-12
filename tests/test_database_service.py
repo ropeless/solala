@@ -51,7 +51,7 @@ class DatabaseServiceTestCase(unittest.IsolatedAsyncioTestCase):
 
     async def test_startup_failure_closes_partial_pool(self) -> None:
         self.pool.open.side_effect = OSError('offline')
-        with patch('solala.database.database_service.LOGGER'):
+        with patch('solala.database.database_service.log'):
             await self.database_service.start(self.settings, recording=True)
         self.assertFalse(self.database_service.available)
         self.assertEqual(await self.database_service.measurements(date.today()), ())
@@ -65,7 +65,7 @@ class DatabaseServiceTestCase(unittest.IsolatedAsyncioTestCase):
         self.pool.open.side_effect = OSError('offline')
         self.pool.close.side_effect = failure
         with (
-            patch('solala.database.database_service.LOGGER'),
+            patch('solala.database.database_service.log'),
             patch('solala.runtime.resource_lifecycle.LOGGER') as lifecycle_logger,
         ):
             await self.database_service.start(self.settings, recording=False)
@@ -90,7 +90,7 @@ class DatabaseServiceTestCase(unittest.IsolatedAsyncioTestCase):
                 raise RuntimeError('recording task could not be scheduled')
             return create_task(work, **options)
 
-        with patch.object(loop, 'create_task', side_effect=schedule), patch('solala.database.database_service.LOGGER'):
+        with patch.object(loop, 'create_task', side_effect=schedule), patch('solala.database.database_service.log'):
             await self.database_service.start(self.settings, recording=True)
 
         self.assertFalse(self.database_service.available)

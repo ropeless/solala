@@ -71,7 +71,7 @@ class DelegateConnectionsTestCase(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(control_loop, '_CONTROL_STATE', state),
             patch.object(control_loop, '_REGISTERS'),
-            patch.object(control_loop, 'log_error'),
+            patch.object(control_loop.log, 'error'),
             patch('requests.get', side_effect=AssertionError('Amber site lookup used blocking HTTP')),
             patch('httpx.AsyncClient', return_value=client),
         ):
@@ -164,7 +164,7 @@ class DelegateConnectionsTestCase(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(control_loop, '_CONTROL_STATE', state),
             patch.object(control_loop, '_REGISTERS'),
-            patch.object(control_loop, 'log_error'),
+            patch.object(control_loop.log, 'error'),
             patch('solala.control.resolve_addresses.find_ip_by_mac', side_effect=find_ip_by_mac),
             patch('httpx.create_ssl_context', side_effect=load_trust) as trust_loader,
             patch('httpx.AsyncClient', return_value=client) as client_factory,
@@ -303,7 +303,7 @@ class DelegateConnectionsTestCase(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(control_loop, '_CONTROL_STATE', state),
             patch.object(control_loop, '_prepare_dummy_consumer', side_effect=OSError('preparation failed')),
-            patch.object(control_loop, 'log_error'),
+            patch.object(control_loop.log, 'error'),
         ):
             await control_loop.add_slot_listener(listener)
             try:
@@ -324,7 +324,7 @@ class DelegateConnectionsTestCase(unittest.IsolatedAsyncioTestCase):
         manager = state.manage_controller(controller, registers)
         with (
             patch('solala.runtime.resource_lifecycle.LOGGER') as lifecycle_logger,
-            patch.object(control_loop, 'log_error') as control_log,
+            patch.object(control_loop.log, 'error') as control_log,
         ):
             state.delegate_drain.drain(manager).schedule_close()
             jobs = tuple(state.retired_service_closes)
@@ -360,7 +360,7 @@ class DelegateConnectionsTestCase(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(control_loop, '_CONTROL_STATE', state),
             patch.object(control_loop, '_REGISTERS'),
-            patch.object(control_loop, 'log_error') as report,
+            patch.object(control_loop.log, 'error') as report,
             patch.object(state.delegate_drain, '_schedule_cleanup', side_effect=schedule_job),
         ):
             control_loop.reach_configuration_cutoff()
@@ -395,7 +395,7 @@ class DelegateConnectionsTestCase(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(control_loop, '_CONTROL_STATE', state),
             patch.object(control_loop, '_REGISTERS'),
-            patch.object(control_loop, 'log_error') as report,
+            patch.object(control_loop.log, 'error') as report,
             patch.object(asyncio.get_running_loop(), 'create_task', side_effect=schedule),
         ):
             control_loop.reach_configuration_cutoff()
@@ -447,7 +447,7 @@ class DelegateConnectionsTestCase(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(control_loop, '_CONTROL_STATE', state),
             patch.object(control_loop, '_REGISTERS'),
-            patch.object(control_loop, 'log_error'),
+            patch.object(control_loop.log, 'error'),
             patch.object(manager, stage_close.__name__, side_effect=stage),
             self.assertLogs('solala', level='WARNING'),
         ):
@@ -499,7 +499,7 @@ class DelegateConnectionsTestCase(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(control_loop, '_CONTROL_STATE', state),
             patch.object(control_loop, '_REGISTERS'),
-            patch.object(control_loop, 'log_error'),
+            patch.object(control_loop.log, 'error'),
             patch.object(manager, begin_drain.__name__, side_effect=RuntimeError('close worker refused')) as begin,
             self.assertLogs('solala', level='WARNING'),
         ):
@@ -569,7 +569,7 @@ class DelegateConnectionsTestCase(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(control_loop, '_CONTROL_STATE', state),
             patch.object(control_loop, '_REGISTERS'),
-            patch.object(control_loop, 'log_error'),
+            patch.object(control_loop.log, 'error'),
             patch.object(control_loop, report_closes.__name__, side_effect=observe_initial_wait),
             patch.object(manager, begin_drain.__name__, side_effect=RuntimeError('retirement refused')) as begin,
             self.assertLogs('solala', level='WARNING'),
@@ -720,7 +720,7 @@ class DelegateConnectionsTestCase(unittest.IsolatedAsyncioTestCase):
             # The simulated clock advance also affects asyncio's callback timing.
             patch.object(loop, 'slow_callback_duration', float('inf')),
             patch.object(Constants, 'DELEGATE_REQUEST_TIMEOUT', timedelta(seconds=5)),
-            patch('solala.control.delegate_timeouts.LOGGER.warning') as log_timeout,
+            self.assertLogs('solala', level='WARNING') as timeout_logs,
         ):
             price = asyncio.create_task(manager.get_price())
             await asyncio.wait_for(started.wait(), 1)
@@ -734,14 +734,19 @@ class DelegateConnectionsTestCase(unittest.IsolatedAsyncioTestCase):
                 self.assertIs(expired.exception.queued, queued)
             pricer.get_price_forecast.assert_not_awaited()
             pricer.close.assert_not_awaited()
-            self.assertCountEqual(
-                [issue.message for issue in health.get_issues()],
-                [
-                    'power pricer current price: Request timed out during execution',
-                    'power pricer price forecast: Request timed out while queued',
-                ],
-            )
-            self.assertEqual(log_timeout.call_count, 2)
+            expected_messages = [
+                'power pricer current price: Request timed out during execution',
+                'power pricer price forecast: Request timed out while queued',
+            ]
+            self.assertCountEqual([issue.message for issue in health.get_issues()], expected_messages)
+            for message in expected_messages:
+                self.assertEqual(
+                    sum(
+                        record.levelname == 'WARNING' and record.getMessage().endswith(message)
+                        for record in timeout_logs.records
+                    ),
+                    1,
+                )
 
             release.set()
             self.assertIs(await asyncio.wait_for(manager.get_price(), 1), control_loop._NO_PRICE)
@@ -989,7 +994,7 @@ class DelegateConnectionsTestCase(unittest.IsolatedAsyncioTestCase):
             with (
                 self.subTest(factory=factory),
                 patch.object(control_loop, factory, side_effect=RuntimeError('factory failed')),
-                patch.object(control_loop, 'log_error') as error_log,
+                patch.object(control_loop.log, 'error') as error_log,
             ):
                 with self.assertRaises(ControlLoopError):
                     await connect(settings)
@@ -1063,7 +1068,7 @@ class DelegateConnectionsTestCase(unittest.IsolatedAsyncioTestCase):
             with (
                 self.subTest(slot=slot),
                 patch.object(control_loop, '_CONTROL_STATE', state),
-                patch.object(control_loop, 'log_info') as info_log,
+                patch.object(control_loop.log, 'info') as info_log,
                 patch.object(control_loop, '_queue_settings_snapshot') as queue_snapshot,
             ):
                 request = asyncio.create_task(disconnect())
@@ -1094,7 +1099,7 @@ class DelegateConnectionsTestCase(unittest.IsolatedAsyncioTestCase):
                 self.subTest(disconnect=disconnect.__name__),
                 patch.object(control_loop, '_CONTROL_STATE', control_loop._ControlState()),
                 patch.object(control_loop, '_REGISTERS', autospec=True),
-                patch.object(control_loop, 'log_info') as info_log,
+                patch.object(control_loop.log, 'info') as info_log,
             ):
                 await disconnect()
                 info_log.assert_called_once()
@@ -1113,7 +1118,7 @@ class DelegateConnectionsTestCase(unittest.IsolatedAsyncioTestCase):
                 self.subTest(delegate=name),
                 patch.object(control_loop, '_CONTROL_STATE', state),
                 patch.object(control_loop, '_REGISTERS', autospec=True),
-                patch.object(control_loop, 'log_info') as info_log,
+                patch.object(control_loop.log, 'info') as info_log,
             ):
                 await connect(settings)
                 self.assertIsNotNone(getattr(state.connections, name))

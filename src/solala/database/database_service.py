@@ -16,7 +16,7 @@ from solala.database.config import DatabaseConnection
 from solala.database.measurement import Measurement
 from solala.database.solala_database import SolalaDatabase
 from solala.database.solala_database_connections import SolalaDatabaseConnections
-from solala.logger import LOGGER
+from solala.logger import Log
 from solala.runtime.resource_lifecycle import (
     CancellationReason, CloseScope, DrainScope, LifecyclePhase, PreparationScope, ReleaseObligationId, ReleaseStatus,
     ResourceLifecycle,
@@ -26,6 +26,8 @@ from solala.utils.json_extras import JSONDict
 from solala.utils.time_extras import now
 
 _POOL = ReleaseObligationId(0)
+
+log = Log('[database] ')  # prefix for log messages
 
 
 class DatabaseService:
@@ -88,7 +90,7 @@ class DatabaseService:
         """
         Degrade history independently of control startup.
         """
-        LOGGER.error('Database startup failed', exc_info=error)
+        log.error('Database startup failed', exc_info=error)
         self._report_failure('History is unavailable')
 
     async def _prepare_pool(
@@ -161,7 +163,7 @@ class DatabaseService:
         try:
             return await self._run_database_request(pool, lambda database: database.get_measurements(day))
         except (DatabaseError, ConnectionError, PoolTimeout, OSError):
-            LOGGER.exception('Could not query measurements')
+            log.exception('Could not query measurements')
             return ()
 
     async def add_measurement_database_listener(self, listener: ChangeListener) -> None:
@@ -285,13 +287,14 @@ class DatabaseService:
         while self.available:
             started = now()
             try:
+                log.info('Database collecting measurement')
                 measurement = await self._collect(started)
                 pool = self._pool
                 if pool is None or not self.available:
                     return
                 await self._run_database_request(pool, lambda database: database.insert_measurement(measurement))
             except Exception:
-                LOGGER.exception('Database measurement failed')
+                log.exception('Database measurement failed')
                 self._report_failure('Database measurement could not be saved')
             else:
                 self._report_failure(None)

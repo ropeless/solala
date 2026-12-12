@@ -560,7 +560,7 @@ class RuntimeSupervisorTests(unittest.IsolatedAsyncioTestCase):
         service = DatabaseService(AsyncMock(), report_failure=Mock())
         with (
             patch('solala.database.database_service.SolalaDatabaseConnections', return_value=pool),
-            patch('solala.database.database_service.LOGGER'),
+            patch('solala.database.database_service.log'),
             patch.object(control_loop.Constants, 'SHUTDOWN_CONFIGURATION_TIMEOUT', timedelta(milliseconds=10)),
             patch.object(control_loop.Constants, 'MAX_SHUTDOWN_TIMEOUT', timedelta(milliseconds=250)),
         ):

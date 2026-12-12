@@ -23,6 +23,7 @@ from pymodbus.client import AsyncModbusTcpClient
 from solala.constants import Constants, GUI_TIMESTAMP_FORMAT
 from solala.control import configuration
 from solala.control.control_health import ControlHealth, HealthIssue, Severity
+from solala.control.control_log import log
 from solala.control.control_loop_error import ConfigurationDeadlineExpired, ControlLoopError
 from solala.control.control_mode import ControlMode
 from solala.control.control_register import build_control_registers
@@ -55,7 +56,6 @@ from solala.delegates.power_pricer.price import Price
 from solala.delegates.solar_forecaster.dummy_solar_forecaster.dummy_solar_forecaster import DummySolarForecaster
 from solala.delegates.solar_forecaster.open_meteo_forecaster.open_meteo_forecaster import OpenMeteoForecaster
 from solala.delegates.solar_forecaster.solar_forecaster import SolarForecaster, DailySolarForecast
-from solala.logger import LOGGER
 from solala.modes.modes import (
     BatteryCommand, BatteryMode, FixedLimitInverterMode, InverterCommand, InverterMode,
 )
@@ -163,8 +163,8 @@ class _PriceCache(LifecycleCache[Price]):
         """
         super().__init__(
             _get_price_now,
-            log_error=log_error,
-            log_info=log_info,
+            log_error=log.error,
+            log_info=log.info,
             old=Constants.PRICE_OLD.total_seconds(),
             retry=Constants.PRICE_SETTLE_CHECK.total_seconds(),
             default=_NO_PRICE,
@@ -182,8 +182,8 @@ class _PriceForecastCache(LifecycleCache[Sequence[Price]]):
         """
         super().__init__(
             _get_price_forecast,
-            log_error=log_error,
-            log_info=log_info,
+            log_error=log.error,
+            log_info=log.info,
             retry=Constants.PRICE_FORECAST_RETRY.total_seconds(),
             young=Constants.PRICE_FORECAST_YOUNG.total_seconds(),
             old=Constants.PRICE_FORECAST_OLD.total_seconds(),
@@ -205,8 +205,8 @@ class _DemandWindowCache(LifecycleCache[PossibleDemandWindow]):
         """
         super().__init__(
             partial(_get_demand_window, day),
-            log_error=log_error,
-            log_info=log_info,
+            log_error=log.error,
+            log_info=log.info,
             retry=Constants.PRICE_DEMAND_WINDOW_RETRY.total_seconds(),
             young=Constants.PRICE_DEMAND_WINDOW_YOUNG.total_seconds(),
             old=Constants.PRICE_DEMAND_WINDOW_OLD.total_seconds(),
@@ -228,8 +228,8 @@ class _SolarForecastCache(LifecycleCache[DailySolarForecast]):
         """
         super().__init__(
             partial(_get_solar_forecast, day),
-            log_error=log_error,
-            log_info=log_info,
+            log_error=log.error,
+            log_info=log.info,
             retry=Constants.SOLAR_FORECAST_RETRY.total_seconds(),
             young=Constants.SOLAR_FORECAST_YOUNG.total_seconds(),
             old=Constants.SOLAR_FORECAST_OLD.total_seconds(),
@@ -409,7 +409,7 @@ class _ControlState:
         self.controller_replacement_settled.set()
         self.control = ControlSettings(
             persist_change=partial(_configuration_update, self),
-            on_update=lambda mode: log_info(f'Control: {json.dumps(mode.to_json())}'),
+            on_update=lambda mode: log.info(f'Control: {json.dumps(mode.to_json())}'),
             changed=self.control_changed,
         )
         self.delegate_drain = Drain(self._schedule_delegate_cleanup)
@@ -528,7 +528,7 @@ class _ControlState:
                     _REGISTERS.invalidate_price_status()
                 except Exception as err:
                     _REGISTERS.discard_price_status()
-                    log_error(f'Failed to publish refreshed price status registers: {err!r}')
+                    log.error(f'Failed to publish refreshed price status registers: {err!r}')
             else:
                 _REGISTERS.discard_price_status()
         self.connections.pricer_slot.set_occupant(manager)
@@ -742,47 +742,10 @@ class _ControlState:
             self.health.report_failure(key, Severity.CAUTION, message, log_message=f'{message}: {read_error!r}')
 
 
-_LOG_SRC = '[control loop] '  # prefix for log messages
-
 # ============================================================================
 #  Public control loop functions
 # ============================================================================
 ____PUBLIC = None
-
-
-def log_debug(message: str) -> None:
-    """
-    Log a debug message from the control loop.
-    """
-    LOGGER.debug(f'{_LOG_SRC}{message}')
-
-
-def log_info(message: str) -> None:
-    """
-    Log an informational message from the control loop.
-    """
-    LOGGER.info(f'{_LOG_SRC}{message}')
-
-
-def log_warn(message: str) -> None:
-    """
-    Log a warning from the control loop.
-    """
-    LOGGER.warning(f'{_LOG_SRC}{message}')
-
-
-def log_error(message: str) -> None:
-    """
-    Log an error from the control loop.
-    """
-    LOGGER.error(f'{_LOG_SRC}{message}')
-
-
-def log_exception(message: str) -> None:
-    """
-    Should only be used when handling an exception.
-    """
-    LOGGER.exception(f'{_LOG_SRC}{message}')
 
 
 def get_control_health() -> tuple[Severity, tuple[HealthIssue, ...]]:
@@ -1346,7 +1309,7 @@ async def get_price_forecast() -> Sequence[Price]:
 
     # A race condition or error may mean that the first forecast is already in the past.
     while len(prices) > 0 and prices[0].end_time < now():
-        log_info(f'Price forecast contains old data: {prices[0]}')
+        log.info(f'Price forecast contains old data: {prices[0]}')
         prices = prices[1:]
 
     return prices[:_needed_forecasts()]
@@ -1579,11 +1542,11 @@ def _log_health_event(level: int, message: str, traceback: bool) -> None:
     Forward a health diagnostic to the application's log.
     """
     if level == INFO:
-        log_info(message)
+        log.info(message)
     elif traceback:
-        log_exception(message)
+        log.exception(message)
     else:
-        log_error(message)
+        log.error(message)
 
 
 async def _apply_startup_element(name: str, apply: Callable[[], Awaitable[None]]) -> bool:
@@ -1653,7 +1616,7 @@ async def _get_price_now() -> LifecycleReturn[Price]:
         return error('Price update not available. Error: power pricer changed')
 
     note = ' (estimate)' if price.is_estimate else ''
-    log_info(f'Updated current price: {price.buy_price} {price.feed_in_price} {note}')
+    log.info(f'Updated current price: {price.buy_price} {price.feed_in_price} {note}')
 
     if price.is_estimate:
         return interim(price, expires_at=price.end_time)
@@ -1681,7 +1644,7 @@ async def _get_demand_window(day: date) -> LifecycleReturn[PossibleDemandWindow]
         # The issue will be corrected naturally when next polled.
         return error('Demand window not available. Error: power pricer changed')
 
-    log_info(f'Updated price demand window: day = {day.strftime('%Y-%m-%d')}')
+    log.info(f'Updated price demand window: day = {day.strftime('%Y-%m-%d')}')
     return valid(demand_window)
 
 
@@ -1696,7 +1659,7 @@ async def _get_price_forecast() -> LifecycleReturn[Sequence[Price]]:
     try:
         # Plus one to account for possible race condition
         prices: list[Price] = await manager.get_price_forecast(_needed_forecasts() + 1)
-        log_info('Price forecast updated')
+        log.info('Price forecast updated')
     except RequestTimeout as timeout:
         return error(str(timeout), log=False)
     except Exception as err:
@@ -1710,7 +1673,7 @@ async def _get_price_forecast() -> LifecycleReturn[Sequence[Price]]:
     if len(prices) == 0:
         return error('Price forecast not available. Error: power pricer returned no prices')
 
-    log_info('Updated price forecast')
+    log.info('Updated price forecast')
     return valid(prices, refresh_at=prices[0].end_time)
 
 
@@ -1746,7 +1709,7 @@ async def _get_solar_forecast(day: date) -> LifecycleReturn[DailySolarForecast]:
         # The issue will be corrected naturally when next polled.
         return error(f'Solar forecast not available for {day.strftime('%Y-%m-%d')}. Error: solar forecaster changed')
 
-    log_info(f'Updated solar forecast for day {day.strftime('%Y-%m-%d')}')
+    log.info(f'Updated solar forecast for day {day.strftime('%Y-%m-%d')}')
     return valid(forecast)
 
 
@@ -2174,7 +2137,7 @@ def _observe_slot_request(task: asyncio.Task[None]) -> None:
     Report a slot request failure if its caller has stopped waiting.
     """
     if not task.cancelled() and (exception := task.exception()) is not None:
-        LOGGER.error('Slot request failed after its caller stopped waiting', exc_info=exception)
+        log.error('Slot request failed after its caller stopped waiting', exc_info=exception)
 
 
 @asynccontextmanager
@@ -2436,7 +2399,7 @@ async def _control_loop() -> None:
     """
     Execute the main control loop.
     """
-    log_info('Running control loop')
+    log.info('Running control loop')
 
     # Sleep to start the loop on a preferred time boundary.
     # Also gives some time to queued async tasks.
@@ -2487,7 +2450,7 @@ async def _control_loop() -> None:
             async with _cache_state() as cache:
                 cache.last_power_valid = False
         except Exception:
-            log_exception('Power cache invalidation failed')
+            log.exception('Power cache invalidation failed')
 
         # Listener callbacks are dispatched without holding state locks.
         dispatch_change(
@@ -2502,10 +2465,10 @@ async def _control_loop() -> None:
                 / Constants.LOOP_TIME.total_seconds()
         )
         if loop_time_multiple > 1:
-            log_warn(f'Loop time multiple > 1 ({loop_time_multiple})')
+            log.warn(f'Loop time multiple > 1 ({loop_time_multiple})')
         await _wait_for_control_change(state, sleep_time)
 
-    log_info('Stopped control loop')
+    log.info('Stopped control loop')
 
 
 @asynccontextmanager
@@ -2798,16 +2761,16 @@ async def _run_controller_command(
             raise
         else:
             _require_before_cutoff(state)
-    except RequestTimeout as error:
-        if error.queued:
+    except RequestTimeout as err:
+        if err.queued:
             task.cancel()
         elif dispatched.is_set() and state.connections.controller_slot.occupant is manager:
-            _report_interrupted_command(state, mode, log=False, pending=pending)
+            _report_interrupted_command(state, mode, log_it=False, pending=pending)
         task.add_done_callback(_observe_expired_command)
         raise
     except asyncio.CancelledError:
         if dispatched.is_set() and state.connections.controller_slot.occupant is manager:
-            _report_interrupted_command(state, mode, log=True)
+            _report_interrupted_command(state, mode, log_it=True)
         if (not isinstance(controller, ModbusPowerController) or not dispatched.is_set()) and not task.cancelling():
             task.cancel()
         if isinstance(controller, ModbusPowerController):
@@ -2829,23 +2792,23 @@ def _observe_expired_command(task: asyncio.Task[None]) -> None:
     """
     Retrieve a command outcome after the control step relinquishes its wait.
     """
-    if not task.cancelled() and (error := task.exception()) is not None and not isinstance(error, RequestTimeout):
-        _log_connection_outcome(f'Controller command failed after its caller stopped waiting: {error!r}', failed=True)
+    if not task.cancelled() and (err := task.exception()) is not None and not isinstance(err, RequestTimeout):
+        _log_connection_outcome(f'Controller command failed after its caller stopped waiting: {err!r}', failed=True)
 
 
 def _report_interrupted_command(
         state: _ControlState,
         mode: BatteryMode | InverterMode,
         *,
-        log: bool,
+        log_it: bool,
         pending: _PrevControl | None = None,
 ) -> None:
     """
     Clear belief for the affected device and record an uncertain command outcome.
 
     The caller must establish that the command was dispatched and its
-    controller generation still occupies the slot. Set log to false when the
-    request timeout has already been logged.
+    controller generation still occupies the slot. Pass log_it=False when
+    the request timeout has already been logged.
     """
     previous = state.prev_control if pending is None else pending
     if isinstance(mode, BatteryMode):
@@ -2858,7 +2821,7 @@ def _report_interrupted_command(
         previous.failed_inverter_mode = mode if mode.command is InverterCommand.ENABLE else None
     state.health.report_failure(
         f'{device.lower()}_command', Severity.WARNING, f'{device} command outcome is uncertain',
-        log_message=f'{device} command interrupted: {mode.command.name}' if log else None,
+        log_message=f'{device} command interrupted: {mode.command.name}' if log_it else None,
     )
 
 
@@ -2876,7 +2839,7 @@ def _log_connection_outcome(message: str, *, failed: bool) -> None:
     """
     Log a connection outcome without letting logger failures affect the caller.
     """
-    logger = log_error if failed else log_info
+    logger = log.error if failed else log.info
     try:
         logger(message)
     except Exception:
@@ -3044,7 +3007,7 @@ async def _prepare_amber(pricer_connection: AmberPricerConnection) -> PowerPrice
     api_token = pricer_connection.api_token.strip()
     nmi = pricer_connection.nmi.strip()
     if api_token == '' or nmi == '':
-        log_warn('No API token or NMI provided for Amber pricer')
+        log.warn('No API token or NMI provided for Amber pricer')
         raise ControlLoopError('no API token or NMI provided for Amber pricer')
     amber_pricer = AmberPowerPricer(api_token, nmi)
     async with _prepare_delegate(amber_pricer.close):

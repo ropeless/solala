@@ -266,7 +266,7 @@ class ControlLoopShutdownTestCase(unittest.IsolatedAsyncioTestCase):
             patch.object(control_loop, '_prepare_modbus', return_value=controller),
             patch.object(control_loop, '_wait_for_control_change', side_effect=wait_for_checkpoint),
             patch.object(control_loop.Constants, 'SHUTDOWN_CONFIGURATION_TIMEOUT', timedelta(milliseconds=20)),
-            patch.object(control_loop, 'log_error') as log_error,
+            patch.object(control_loop.log, 'error') as log_error,
             patch.object(controller, 'enable_inverter', new_callable=AsyncMock) as enable_inverter,
         ):
             task = asyncio.create_task(control_loop.control_loop(settings=settings, ready=ready))
@@ -345,7 +345,7 @@ class ControlLoopShutdownTestCase(unittest.IsolatedAsyncioTestCase):
             patch.object(control_loop, '_control_loop', side_effect=main_loop),
             patch.object(DummyPowerConsumer, 'get_status', autospec=True, side_effect=stalled_read),
             patch.object(DummySolarForecaster, 'close', autospec=True) as close_forecaster,
-            patch.object(control_loop, 'log_info'),
+            patch.object(control_loop.log, 'info'),
             patch('solala.runtime.resource_lifecycle.LOGGER') as lifecycle_logger,
         ):
             task = asyncio.create_task(control_loop.control_loop(
@@ -408,7 +408,7 @@ class ControlLoopShutdownTestCase(unittest.IsolatedAsyncioTestCase):
             patch.object(DummyPowerPricer, 'close', autospec=True, side_effect=[OSError('close failed'), None])
             as close_pricer,
             patch.object(DummySolarForecaster, 'close', autospec=True) as close_forecaster,
-            patch.object(control_loop, 'log_info'),
+            patch.object(control_loop.log, 'info'),
             patch('solala.runtime.resource_lifecycle.LOGGER') as lifecycle_logger,
         ):
             settings_path = directory / 'settings.json'
@@ -618,8 +618,8 @@ class ControlLoopShutdownTestCase(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(control_loop, '_CONTROL_STATE', state),
             patch.object(control_loop, '_REGISTERS'),
-            patch.object(control_loop.LOGGER, 'error', side_effect=report) as log_error,
-            patch.object(control_loop, 'log_info') as log_info,
+            patch('solala.runtime.resource_lifecycle.LOGGER.error', side_effect=report) as log_error,
+            patch.object(control_loop.log, 'info') as log_info,
         ):
             try:
                 async with state.connections.lock:
@@ -642,7 +642,7 @@ class ControlLoopShutdownTestCase(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(control_loop, '_CONTROL_STATE', state),
             patch.object(control_loop, '_REGISTERS'),
-            patch.object(control_loop, 'log_info'),
+            patch.object(control_loop.log, 'info'),
             self.assertLogs('solala', level='ERROR') as logs,
             patch.object(DummySolarForecaster, 'close', autospec=True) as close_forecaster,
         ):
@@ -704,7 +704,7 @@ class ControlLoopShutdownTestCase(unittest.IsolatedAsyncioTestCase):
             patch.object(control_loop, '_control_loop', side_effect=main_loop) as step_loop,
             patch.object(control_loop, '_prepare_dummy_pricer', side_effect=OSError('pricer unavailable')),
             patch.object(control_loop, '_prepare_dummy_consumer', side_effect=prepare_consumer),
-            patch.object(control_loop, 'log_error'),
+            patch.object(control_loop.log, 'error'),
         ):
             settings_path = directory / 'settings.json'
             settings_path.write_bytes(original)
@@ -726,7 +726,7 @@ class ControlLoopShutdownTestCase(unittest.IsolatedAsyncioTestCase):
             patch.object(control_loop, '_CONTROL_STATE', state),
             patch.object(control_loop, '_REGISTERS'),
             patch.object(control_loop, '_control_loop', side_effect=main_loop),
-            patch.object(control_loop, 'log_info'),
+            patch.object(control_loop.log, 'info'),
         ):
             tasks_before = asyncio.all_tasks()
             await control_loop.connect_consumer('charger', DummyConsumerConnection())

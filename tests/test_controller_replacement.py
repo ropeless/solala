@@ -332,7 +332,7 @@ class ControllerReplacementTestCase(unittest.IsolatedAsyncioTestCase):
         state.settings_writer.enable_persistence()
         self.addAsyncCleanup(state.settings_writer.drain)
         self.addAsyncCleanup(control_loop.disconnect_controller)
-        self.enterContext(patch.object(control_loop, 'log_error'))
+        self.enterContext(patch.object(control_loop.log, 'error'))
         with patch.object(DummyPowerController, 'get_registers', return_value=RegisterBank({'sample': 10})):
             await control_loop.connect_controller(DummyControllerConnection())
         await state.settings_writer.drain()

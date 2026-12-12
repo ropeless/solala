@@ -29,6 +29,8 @@ GUI_DATE_FORMAT = '%a, %d %b %Y'
 GUI_TIME_FORMAT = '%H:%M'
 GUI_LOG_FORMAT: str = '%(asctime)s %(levelname)s: %(name)s %(message)s'
 
+SOLALA_LOG_NAME: str = 'solala'
+
 
 class Units:
     """

@@ -147,7 +147,7 @@ class SettingsPersistenceTestCase(unittest.IsolatedAsyncioTestCase):
             battery_portfolio=PortfolioSettings(selected='MANUAL(DISABLE)'),
             inverter_portfolio=PortfolioSettings(selected='MANUAL(FIXED_LIMIT)'),
         )
-        with patch.object(control_loop, 'log_error') as log:
+        with patch.object(control_loop.log, 'error') as log:
             await control_loop.configure_from_settings(settings)
         self.assertEqual(await control_loop.get_settings(), before)
         log.assert_called_once()
@@ -160,7 +160,7 @@ class SettingsPersistenceTestCase(unittest.IsolatedAsyncioTestCase):
             battery_portfolio=PortfolioSettings(selected='invalid'),
             inverter_portfolio=PortfolioSettings(selected='MANUAL(FIXED_LIMIT)'),
         )
-        with patch.object(control_loop, 'log_error') as log:
+        with patch.object(control_loop.log, 'error') as log:
             await control_loop.configure_from_settings(settings)
         current = await control_loop.get_settings()
         self.assertEqual(current.fixed_limit_pct, 35)
@@ -194,7 +194,7 @@ class SettingsPersistenceTestCase(unittest.IsolatedAsyncioTestCase):
             get_power_status=control_loop.get_power_status,
             get_price_now=control_loop.get_price_now,
         )
-        with patch.object(control_loop, '_REGISTERS', manager), patch.object(control_loop, 'log_info'):
+        with patch.object(control_loop, '_REGISTERS', manager), patch.object(control_loop.log, 'info'):
             bank = control_loop.get_register_bank()
             start = bank['status/control/parameter/start_charge_price_threshold'].as_writable()
             stop = await bank['status/control/parameter/stop_charge_price_threshold'].get()
@@ -217,7 +217,7 @@ class SettingsPersistenceTestCase(unittest.IsolatedAsyncioTestCase):
     async def test_later_save_preserves_manual_policy_after_failed_mode(self) -> None:
         # Verify a failed mode does not replace the requested policy in later saves.
         controls = self.state.control
-        with patch.object(control_loop, 'log_info'):
+        with patch.object(control_loop.log, 'info'):
             await controls.request_battery_mode(BatteryCommand.DISABLE)
             await self._drain()
             step = await controls.take_for_step()
@@ -253,7 +253,7 @@ class SettingsPersistenceTestCase(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(persistence, '_save_settings', side_effect=pause_first_write),
-            patch.object(control_loop, 'log_info'),
+            patch.object(control_loop.log, 'info'),
         ):
             async with asyncio.timeout(5), asyncio.TaskGroup() as saves:
                 saves.create_task(self.state.control.update(ControlUpdate(fixed_limit_pct=25)))
@@ -293,7 +293,7 @@ class SettingsPersistenceTestCase(unittest.IsolatedAsyncioTestCase):
             original_write(path, settings)
             written.append(Settings.model_validate_json(path.read_bytes()))
 
-        self.enterContext(patch.object(control_loop, 'log_info'))
+        self.enterContext(patch.object(control_loop.log, 'info'))
         await control_loop.connect_forecaster(first)
         await self._drain()
         self.addAsyncCleanup(control_loop.disconnect_forecaster)
@@ -327,7 +327,7 @@ class SettingsPersistenceTestCase(unittest.IsolatedAsyncioTestCase):
         # Verify a controller replacement queues one settings write.
         first = DummyControllerConnection(inverter_limit=7000)
         replacement = DummyControllerConnection(inverter_limit=9000)
-        self.enterContext(patch.object(control_loop, 'log_info'))
+        self.enterContext(patch.object(control_loop.log, 'info'))
         registers = self.enterContext(patch.object(control_loop, '_REGISTERS'))
         write_settings = self.enterContext(
             patch.object(persistence, '_write_file', wraps=persistence._write_file)
@@ -351,8 +351,8 @@ class SettingsPersistenceTestCase(unittest.IsolatedAsyncioTestCase):
         # Verify failed replacement registration leaves the persisted slot vacant.
         first = DummyControllerConnection(inverter_limit=7000)
         replacement = DummyControllerConnection(inverter_limit=9000)
-        self.enterContext(patch.object(control_loop, 'log_info'))
-        self.enterContext(patch.object(control_loop, 'log_error'))
+        self.enterContext(patch.object(control_loop.log, 'info'))
+        self.enterContext(patch.object(control_loop.log, 'error'))
         registers = self.enterContext(patch.object(control_loop, '_REGISTERS'))
 
         async with asyncio.timeout(5):
@@ -403,8 +403,8 @@ class SettingsPersistenceTestCase(unittest.IsolatedAsyncioTestCase):
         event_loop_thread = get_ident()
         original_write = persistence._write_file
         self.enterContext(patch.object(control_loop, '_REGISTERS'))
-        self.enterContext(patch.object(control_loop, 'log_info'))
-        log_error = self.enterContext(patch.object(control_loop, 'log_error'))
+        self.enterContext(patch.object(control_loop.log, 'info'))
+        log_error = self.enterContext(patch.object(control_loop.log, 'error'))
         self.addAsyncCleanup(control_loop.disconnect_consumer, 'meter')
 
         def check_write(path: Path, settings: Settings) -> None:
@@ -429,7 +429,7 @@ class SettingsPersistenceTestCase(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(configuration, 'take_settings_snapshot', side_effect=ValueError('snapshot failed')),
             patch.object(control_loop, '_REGISTERS') as registers,
-            patch.object(control_loop, 'log_error'),
+            patch.object(control_loop.log, 'error'),
         ):
             with self.assertRaises(ControlLoopError):
                 await control_loop.connect_consumer('meter', DummyConsumerConnection())
@@ -473,8 +473,8 @@ class SettingsPersistenceTestCase(unittest.IsolatedAsyncioTestCase):
         event_loop_thread = get_ident()
         original_write = persistence._write_file
         self.enterContext(patch.object(control_loop, '_REGISTERS'))
-        self.enterContext(patch.object(control_loop, 'log_info'))
-        log_error = self.enterContext(patch.object(control_loop, 'log_error'))
+        self.enterContext(patch.object(control_loop.log, 'info'))
+        log_error = self.enterContext(patch.object(control_loop.log, 'error'))
         await control_loop.connect_consumer('meter', DummyConsumerConnection())
         await self._drain()
         self.addAsyncCleanup(control_loop.disconnect_consumer, 'meter')
@@ -505,8 +505,8 @@ class SettingsPersistenceTestCase(unittest.IsolatedAsyncioTestCase):
         # Verify replacement forecaster settings reach disk.
         first = DummySolarForecasterConnection(panel_capacity=7000)
         replacement = DummySolarForecasterConnection(panel_capacity=9000)
-        self.enterContext(patch.object(control_loop, 'log_info'))
-        log_error = self.enterContext(patch.object(control_loop, 'log_error'))
+        self.enterContext(patch.object(control_loop.log, 'info'))
+        log_error = self.enterContext(patch.object(control_loop.log, 'error'))
         write_settings = self.enterContext(
             patch.object(persistence, '_write_file', wraps=persistence._write_file)
         )
@@ -528,8 +528,8 @@ class SettingsPersistenceTestCase(unittest.IsolatedAsyncioTestCase):
         # Verify replacing and disconnecting a pricer each queue one write.
         first = DummyPricerConnection(buy_price_min=2)
         replacement = DummyPricerConnection(buy_price_min=3)
-        self.enterContext(patch.object(control_loop, 'log_info'))
-        log_error = self.enterContext(patch.object(control_loop, 'log_error'))
+        self.enterContext(patch.object(control_loop.log, 'info'))
+        log_error = self.enterContext(patch.object(control_loop.log, 'error'))
         write_settings = self.enterContext(
             patch.object(persistence, '_write_file', wraps=persistence._write_file)
         )
@@ -676,7 +676,7 @@ class SettingsPersistenceTestCase(unittest.IsolatedAsyncioTestCase):
     async def test_forecaster_write_leaves_connections_lock_available(self) -> None:
         # Verify a forecaster settings write leaves the connections lock available.
         connection = DummySolarForecasterConnection()
-        self.enterContext(patch.object(control_loop, 'log_info'))
+        self.enterContext(patch.object(control_loop.log, 'info'))
         self.addAsyncCleanup(control_loop.disconnect_forecaster)
 
         loop = asyncio.get_running_loop()
@@ -715,8 +715,8 @@ class SettingsPersistenceTestCase(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(persistence, '_write_file', side_effect=check_write),
-            patch.object(control_loop, 'log_info'),
-            patch.object(control_loop, 'log_error') as log_error,
+            patch.object(control_loop.log, 'info'),
+            patch.object(control_loop.log, 'error') as log_error,
         ):
             await self.state.control.update(ControlUpdate(fixed_limit_pct=35))
             await self._drain()
@@ -743,8 +743,8 @@ class SettingsPersistenceTestCase(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(persistence, '_write_file', side_effect=check_write) as write,
-            patch.object(control_loop, 'log_info'),
-            patch.object(control_loop, 'log_error') as log_error,
+            patch.object(control_loop.log, 'info'),
+            patch.object(control_loop.log, 'error') as log_error,
         ):
             await control_loop._configure_startup(
                 self.settings_path, Settings(fixed_limit_pct=35), force_settings=True,
@@ -774,8 +774,8 @@ class SettingsPersistenceTestCase(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(persistence, '_save_settings', side_effect=pause_write),
-            patch.object(control_loop, 'log_info'),
-            patch.object(control_loop, 'log_error') as log_error,
+            patch.object(control_loop.log, 'info'),
+            patch.object(control_loop.log, 'error') as log_error,
         ):
             disconnect = asyncio.create_task(control_loop.disconnect_consumer('removed'))
             try:
@@ -826,7 +826,7 @@ class SettingsPersistenceTestCase(unittest.IsolatedAsyncioTestCase):
             patch.object(DummyPowerConsumer, 'close', autospec=True, side_effect=stall_close),
             patch.object(control_loop, '_REGISTERS'),
             patch.object(persistence, '_save_settings', side_effect=pause_write),
-            patch.object(control_loop, 'log_info'),
+            patch.object(control_loop.log, 'info'),
             patch.object(supervisor.LOGGER, 'error', side_effect=record_error),
         ):
             self.enterContext(patch.object(control_loop.Constants, 'SHUTDOWN_CONFIGURATION_TIMEOUT', timedelta(seconds=0.02)))

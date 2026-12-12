@@ -892,7 +892,7 @@ print('server returned', flush=True)
             patch.object(Server, 'serve', autospec=True, side_effect=serve),
             patch.object(control_loop, '_CONTROL_STATE', state),
             patch('solala.database.database_service.SolalaDatabaseConnections', return_value=pool),
-            patch('solala.database.database_service.LOGGER'),
+            patch('solala.database.database_service.log'),
         ):
             await server._async_run_server(
                 attach_signal_handler=None, host='localhost', port=0, settings=Settings(), solala_storage_secret='test',
@@ -1023,7 +1023,7 @@ print('server returned', flush=True)
             patch.object(Server, 'serve', autospec=True, side_effect=serve),
             patch.object(control_loop, '_CONTROL_STATE', state),
             patch.object(control_loop, '_REGISTERS'),
-            patch.object(control_loop, 'log_info'),
+            patch.object(control_loop.log, 'info'),
             patch('solala.runtime.resource_lifecycle.LOGGER') as lifecycle_logger,
             patch.object(DummyPowerConsumer, 'get_status', autospec=True, side_effect=get_status),
             patch.object(DummyPowerConsumer, 'close', autospec=True, side_effect=close) as close_delegate,

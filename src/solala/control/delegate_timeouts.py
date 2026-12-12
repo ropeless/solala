@@ -6,7 +6,7 @@ from functools import partial
 
 from solala.constants import Constants
 from solala.control.control_health import ControlHealth, Severity
-from solala.logger import LOGGER
+from solala.control.control_log import log
 from solala.runtime.request_deadline import RequestDeadline, RequestTimeout
 
 
@@ -56,4 +56,4 @@ class DelegateTimeouts:
         if self._health is not None:
             self._issues.add(key)
             self._health.report_failure(key, Severity.CAUTION, message)
-        LOGGER.warning(message)
+        log.warn(message)

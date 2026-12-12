@@ -177,7 +177,7 @@ class OneShotCommandTestCase(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(control_loop, '_CONTROL_STATE', state),
-            patch.object(control_loop, 'log_exception'),
+            patch.object(control_loop.log, 'exception'),
         ):
             async with control_loop._connections_state():
                 await control_loop._control_step(state)
@@ -211,7 +211,7 @@ class OneShotCommandTestCase(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(control_loop, '_CONTROL_STATE', state),
-            patch.object(control_loop, 'log_exception'),
+            patch.object(control_loop.log, 'exception'),
         ):
             async with control_loop._connections_state():
                 await control_loop._control_step(state)

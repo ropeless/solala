@@ -126,7 +126,7 @@ class PowerConsumerContractTestCase(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(control_loop, '_CONTROL_STATE', state),
             patch.object(control_loop, '_REGISTERS', registers),
-            patch.object(control_loop, 'log_info'),
+            patch.object(control_loop.log, 'info'),
             patch('solala.control.control_loop.TuyaCloudPowerConsumer', autospec=True) as factory,
         ):
             factory.return_value.get_connection_info.return_value = {}
