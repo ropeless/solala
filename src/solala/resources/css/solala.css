@@ -769,6 +769,7 @@ html {
     max-width: 100%;
     overflow-x: auto;
     overflow-y: hidden;
+    touch-action: manipulation;
 }
 
 .solala-log-line {

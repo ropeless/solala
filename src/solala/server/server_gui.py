@@ -132,15 +132,15 @@ async def _ui_control_buttons(session: PageSession) -> None:
         for button in policy_buttons:
             button.classes('wide')
 
-        updater = BatteryButtonUpdater(battery_mode_buttons, battery_policy_buttons, session)
-        # Wait for the initial button state before subscribing to loop updates.
-        await session.refresh(updater)
-        await session.add_control_listener(updater)
+        # Attach all click handlers before NiceGUI can send the buttons to the browser.
+        battery_updater = BatteryButtonUpdater(battery_mode_buttons, battery_policy_buttons, session)
+        inverter_updater = InverterButtonUpdater(inverter_mode_buttons, inverter_policy_buttons, session)
 
-        updater = InverterButtonUpdater(inverter_mode_buttons, inverter_policy_buttons, session)
-        # Wait for the initial button state before subscribing to loop updates.
-        await session.refresh(updater)
-        await session.add_control_listener(updater)
+        # Wait for each initial button state before subscribing to loop updates.
+        await session.refresh(battery_updater)
+        await session.add_control_listener(battery_updater)
+        await session.refresh(inverter_updater)
+        await session.add_control_listener(inverter_updater)
 
 
 async def _infographic_click(
@@ -345,7 +345,9 @@ async def _build_registers_page(container: Element, session: PageSession) -> Non
 
 async def _build_log_page(container: Element, session: PageSession) -> None:
     """
-    Build the log console and unregister it when the session closes.
+    Build the log console with double-tap and double-click navigation.
+
+    Unregister the log console when the session closes.
     """
     with container:
         with ui.row().classes('w-full items-center justify-between'):
@@ -362,6 +364,61 @@ async def _build_log_page(container: Element, session: PageSession) -> None:
         log_ui = ui.element('div').classes('solala-log w-full')
     server_log.add(log_ui)
     session.add_cleanup(partial(server_log.remove, log_ui))
+    _ = log_ui.client.run_javascript(f"""
+        (() => {{
+            const log = getHtmlElement({log_ui.id});
+            if (!log) return;
+            const tapInterval = 350;
+            const tapMovement = 12;
+            const tapSeparation = 24;
+            let touchStart = null;
+            let firstTap = null;
+            let lastPointerType = null;
+            const distance = (a, b) => Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+            const reset = () => {{
+                touchStart = null;
+                firstTap = null;
+            }};
+            const jumpToOtherEnd = () => {{
+                const page = document.scrollingElement;
+                const bottom = page.scrollHeight - page.clientHeight;
+                page.scrollTop = page.scrollTop < bottom / 2 ? bottom : 0;
+            }};
+
+            log.addEventListener('pointerdown', event => {{
+                lastPointerType = event.pointerType;
+                if (event.pointerType !== 'touch') return;
+                if (event.isPrimary) touchStart = event;
+                else reset();
+            }});
+            log.addEventListener('pointermove', event => {{
+                if (event.pointerId === touchStart?.pointerId && distance(event, touchStart) > tapMovement) reset();
+            }});
+            log.addEventListener('pointercancel', event => {{
+                if (event.pointerType === 'touch') reset();
+            }});
+            log.addEventListener('pointerup', event => {{
+                if (event.pointerId !== touchStart?.pointerId) return;
+                const start = touchStart;
+                touchStart = null;
+                if (event.timeStamp - start.timeStamp > tapInterval || distance(event, start) > tapMovement) {{
+                    reset();
+                    return;
+                }}
+                if (!firstTap || start.timeStamp - firstTap.timeStamp > tapInterval ||
+                    distance(event, firstTap) > tapSeparation) {{
+                    firstTap = event;
+                    return;
+                }}
+                firstTap = null;
+                jumpToOtherEnd();
+            }});
+            log.addEventListener('dblclick', () => {{
+                // Touch can also generate a dblclick after pointerup.
+                if (lastPointerType === 'mouse') jumpToOtherEnd();
+            }});
+        }})();
+    """)
 
 
 # Asynchronous builder for a tab's content and session resources.

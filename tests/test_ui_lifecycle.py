@@ -35,7 +35,9 @@ from solala.utils.json_extras import JSONDict, JSONValue
 
 # Exercise the tab builders with a session and without a browser connection.
 # noinspection PyProtectedMember
-from solala.server.server_gui import _build_connection_page, _build_graphs_page, _build_registers_page
+from solala.server.server_gui import (
+    _build_connection_page, _build_graphs_page, _build_log_page, _build_registers_page, _ui_control_buttons,
+)
 
 
 def _test_colours() -> Colours:
@@ -71,6 +73,20 @@ class TabSelectorTestCase(unittest.IsolatedAsyncioTestCase):
         self.selector.restore_state(self.state)
         self.session = MagicMock(spec=PageSession)
         self.addAsyncCleanup(self.selector.close_active_session)
+
+    async def test_log_tab_installs_navigation_from_background_task(self) -> None:
+        # Queue browser navigation on the log element's client without an active UI slot.
+        with Client(ui.page('/log-tab-test')) as client:
+            self.addCleanup(client.delete)
+            container = ui.element('div')
+
+        with (
+            patch('solala.server.server_gui.server_log.add'),
+            patch.object(client, 'run_javascript') as run_javascript,
+        ):
+            await asyncio.create_task(_build_log_page(container, self.session))
+
+        run_javascript.assert_called_once()
 
     async def test_control_lock_deadline_and_state_follow_the_gui_session(self) -> None:
         # Carry an unlock across tabs, enforce a renewed deadline, and start other sessions locked.
@@ -386,6 +402,34 @@ class ControlButtonTestCase(unittest.IsolatedAsyncioTestCase):
     """
     Verify control button requests, rendering, and tab ownership.
     """
+
+    async def test_all_click_handlers_are_attached_before_first_refresh(self) -> None:
+        # NiceGUI can send buttons to the browser as soon as the builder waits for a refresh.
+        session = MagicMock(spec=PageSession)
+        session.add_control_listener = AsyncMock()
+        with (
+            Client(ui.page('/control-button-build-test')) as client,
+            patch.object(ui.button, 'on_click', autospec=True, side_effect=ui.button.on_click) as on_click,
+        ):
+            self.addCleanup(client.delete)
+
+            async def refresh(_updater: ChangeListener) -> None:
+                buttons = [element for element in client.elements.values() if isinstance(element, ui.button)]
+                self.assertTrue(buttons)
+                self.assertCountEqual([entry.args[0] for entry in on_click.call_args_list], buttons)
+
+            session.refresh = AsyncMock(side_effect=refresh)
+            await _ui_control_buttons(session)
+
+        battery = session.refresh.await_args_list[0].args[0]
+        inverter = session.refresh.await_args_list[1].args[0]
+        self.assertIsInstance(battery, BatteryButtonUpdater)
+        self.assertIsInstance(inverter, InverterButtonUpdater)
+        self.assertEqual(
+            [entry for entry in session.mock_calls if entry[0] in {'refresh', 'add_control_listener'}],
+            [call.refresh(battery), call.add_control_listener(battery),
+             call.refresh(inverter), call.add_control_listener(inverter)],
+        )
 
     async def test_queued_battery_click_is_ignored_after_tab_stops(self) -> None:
         lock = ControlLock(UIState(tab='Power'), 60.0, MagicMock())

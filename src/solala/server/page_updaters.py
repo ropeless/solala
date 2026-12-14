@@ -303,7 +303,9 @@ class RegistersUpdater(ChangeListener):
                     icon='close', on_click=lambda: self._input.set_value('')
                 ).props('flat round dense shrink-0')
                 copy_button = ui.button(icon='content_copy').props(
-                    'flat round dense shrink-0 aria-label="Copy registers"',
+                    'round flat size=sm aria-label="Copy registers"',
+                ).classes(
+                    'shrink-0 opacity-50 hover:opacity-100'
                 )
                 copy_button.tooltip('Copy registers')
             self._error = ui.label('invalid pattern').classes('text-red-600 w-full').set_visibility(False)
