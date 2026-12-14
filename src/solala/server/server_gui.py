@@ -345,7 +345,7 @@ async def _build_registers_page(container: Element, session: PageSession) -> Non
 
 async def _build_log_page(container: Element, session: PageSession) -> None:
     """
-    Build the log console with double-tap and double-click navigation.
+    Open the log console at the newest entries with double-tap and double-click navigation.
 
     Unregister the log console when the session closes.
     """
@@ -368,6 +368,7 @@ async def _build_log_page(container: Element, session: PageSession) -> None:
         (() => {{
             const log = getHtmlElement({log_ui.id});
             if (!log) return;
+            const page = document.scrollingElement;
             const tapInterval = 350;
             const tapMovement = 12;
             const tapSeparation = 24;
@@ -380,7 +381,6 @@ async def _build_log_page(container: Element, session: PageSession) -> None:
                 firstTap = null;
             }};
             const jumpToOtherEnd = () => {{
-                const page = document.scrollingElement;
                 const bottom = page.scrollHeight - page.clientHeight;
                 page.scrollTop = page.scrollTop < bottom / 2 ? bottom : 0;
             }};
@@ -417,6 +417,7 @@ async def _build_log_page(container: Element, session: PageSession) -> None:
                 // Touch can also generate a dblclick after pointerup.
                 if (lastPointerType === 'mouse') jumpToOtherEnd();
             }});
+            page.scrollTop = page.scrollHeight;
         }})();
     """)
 
