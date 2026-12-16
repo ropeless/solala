@@ -765,11 +765,23 @@ html {
    Log console
    --------------------------------------------------------- */
 
-.solala-log {
+.solala-log-scroll {
     max-width: 100%;
     overflow-x: auto;
     overflow-y: hidden;
     touch-action: manipulation;
+    container-type: inline-size;
+}
+
+.solala-log-content {
+    width: max-content;
+    min-width: 100%;
+}
+
+.solala-log-end {
+    position: sticky;
+    inset-inline-start: 0;
+    width: 100cqi;
 }
 
 .solala-log-line {

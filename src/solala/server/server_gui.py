@@ -347,6 +347,7 @@ async def _build_log_page(container: Element, session: PageSession) -> None:
     """
     Open the log console at the newest entries with double-tap and double-click navigation.
 
+    Keep the end label in view as new entries arrive while it is visible.
     Unregister the log console when the session closes.
     """
     with container:
@@ -361,13 +362,18 @@ async def _build_log_page(container: Element, session: PageSession) -> None:
                     if (log) navigator.clipboard.writeText(log.innerText);
                 }""",
             )
-        log_ui = ui.element('div').classes('solala-log w-full')
+        with ui.element('div').classes('solala-log-scroll w-full') as scroll_area:
+            with ui.element('div').classes('solala-log-content'):
+                log_ui = ui.element('div').classes('solala-log')
+                end_label = ui.label('- end -').classes('solala-log-end text-center italic')
     server_log.add(log_ui)
     session.add_cleanup(partial(server_log.remove, log_ui))
     _ = log_ui.client.run_javascript(f"""
         (() => {{
             const log = getHtmlElement({log_ui.id});
-            if (!log) return;
+            const endLabel = getHtmlElement({end_label.id});
+            const scrollArea = getHtmlElement({scroll_area.id});
+            if (!log || !endLabel || !scrollArea) return;
             const page = document.scrollingElement;
             const tapInterval = 350;
             const tapMovement = 12;
@@ -418,6 +424,30 @@ async def _build_log_page(container: Element, session: PageSession) -> None:
                 if (lastPointerType === 'mouse') jumpToOtherEnd();
             }});
             page.scrollTop = page.scrollHeight;
+
+            let logHeight = log.getBoundingClientRect().height;
+            let lineCount = log.childElementCount;
+            const logResizeObserver = new ResizeObserver(() => {{
+                if (!endLabel.isConnected) {{
+                    logResizeObserver.disconnect();
+                    return;
+                }}
+                const newHeight = log.getBoundingClientRect().height;
+                const heightAdded = newHeight - logHeight;
+                const linesAdded = log.childElementCount > lineCount;
+                logHeight = newHeight;
+                lineCount = log.childElementCount;
+                if (!linesAdded || heightAdded <= 0) return;
+
+                // Subtract the growth to locate the label before the append at the current scroll position.
+                const {{ top, bottom }} = endLabel.getBoundingClientRect();
+                const viewportHeight = page.clientHeight;
+                if (bottom - heightAdded <= 0 || top - heightAdded >= viewportHeight) return;
+
+                const scrollAreaBottom = scrollArea.getBoundingClientRect().bottom;
+                if (scrollAreaBottom > viewportHeight) page.scrollTop += Math.ceil(scrollAreaBottom - viewportHeight);
+            }});
+            logResizeObserver.observe(log, {{ box: 'border-box' }});
         }})();
     """)
 
